@@ -516,34 +516,10 @@ export class WhatsappManager {
 
   #updateChats(botId, chats) {
     if (!Array.isArray(chats)) return;
-    for (const chat of chats) {
-      if (!chat?.id) continue;
-      const hasUnreadValue = chat.unreadCount !== null && chat.unreadCount !== undefined
-        && Number.isFinite(Number(chat.unreadCount));
-      const unread = hasUnreadValue ? Number(chat.unreadCount) : 0;
-      const hasPositiveUnread = hasUnreadValue && unread > 0;
-      const canonicalId = this.#applyChatMetadata(botId, chat, {
-        includeUnread: hasUnreadValue && !hasPositiveUnread,
-      });
-      if (canonicalId && hasPositiveUnread) {
-        // A positive unread count can arrive just before the message itself;
-        // apply it after a short delay so the message is counted once.
-        const key = `${botId}:${canonicalId}`;
-        const previous = this.#unreadTimers.get(key);
-        if (previous) clearTimeout(previous);
-        const timer = setTimeout(() => {
-          this.#unreadTimers.delete(key);
-          if (this.#closed) return;
-          try {
-            this.#store.applyChatMeta(botId, canonicalId, { unreadCount: unread });
-          } catch (error) {
-            this.#logger.warn?.(`[personal-whatsapp] unread update failed: ${error?.message ?? error}`);
-          }
-        }, 800);
-        timer.unref?.();
-        this.#unreadTimers.set(key, timer);
-      }
-    }
+    // App-state mark-read/unread actions can replay on every reconnect and
+    // would wipe unread counts for chats with newer messages. Unread is kept
+    // from history sync, live messages and explicit read actions instead.
+    for (const chat of chats) this.#applyChatMetadata(botId, chat, { includeUnread: false });
   }
 
   #handleHistorySet(botId, rt, payload) {
