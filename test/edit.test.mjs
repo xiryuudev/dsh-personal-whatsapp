@@ -112,6 +112,9 @@ test('edit own message sends WhatsApp edit and keeps previous version', async ()
       const history = manager.messageEdits(botId, chatJid, 'M1');
       assert.equal(history.edits.length, 1);
       assert.equal(history.edits[0].text, 'lama');
+      // an echo of the same edit must not duplicate history
+      store.applyEdit(botId, chatJid, 'M1', { text: 'baru', type: 'text', editedAt: Date.now() });
+      assert.equal(store.getMessage(botId, chatJid, 'M1').editCount, 1);
 
       // classic protocol edit event from another device updates in place
       sessions[0].state.handlers['messages.update']([{

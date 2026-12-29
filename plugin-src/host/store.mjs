@@ -685,6 +685,10 @@ export class Store {
   applyEdit(botId, chatJid, messageId, { text, type = null, editedAt = Date.now() } = {}) {
     const row = this.getMessageRow(botId, chatJid, messageId);
     if (!row) return null;
+    // Ignore echoes of an edit we already applied (same text/type).
+    if (String(text ?? '') === String(row.text ?? '') && (!type || type === row.type)) {
+      return this.getMessage(botId, chatJid, messageId);
+    }
     const editCount = Number(row.edit_count) || 0;
     const version = editCount + 1;
     this.#db.prepare(`
