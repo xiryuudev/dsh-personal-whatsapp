@@ -507,12 +507,14 @@ export class WhatsappManager {
 
   #upsertChats(botId, chats) {
     if (!Array.isArray(chats)) return;
-    for (const chat of chats) this.#applyChatMetadata(botId, chat, { includeUnread: true });
+    for (const chat of chats) this.#applyChatMetadata(botId, chat, { includeUnread: false });
   }
 
   #updateChats(botId, chats) {
     if (!Array.isArray(chats)) return;
-    for (const chat of chats) this.#applyChatMetadata(botId, chat, { includeUnread: true });
+    // chats.update can arrive right after messages.upsert with the same unread
+    // count; live messages already increment it, so don't overwrite here.
+    for (const chat of chats) this.#applyChatMetadata(botId, chat, { includeUnread: false });
   }
 
   #handleHistorySet(botId, rt, payload) {
