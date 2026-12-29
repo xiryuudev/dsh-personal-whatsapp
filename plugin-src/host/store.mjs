@@ -623,6 +623,10 @@ export class Store {
     return row ? row.value : null;
   }
 
+  hasImportedMessages(botId) {
+    return Boolean(this.#db.prepare('SELECT 1 AS found FROM messages WHERE bot_id = ? AND imported = 1 LIMIT 1').get(botId));
+  }
+
   setKv(key, value) {
     this.#db.prepare('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
       .run(key, String(value));

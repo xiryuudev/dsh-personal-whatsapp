@@ -39,6 +39,7 @@ kedaluwarsa/tidak tersedia.
 | POST | `/accounts/provision/:attemptId/cancel` | Batalkan pairing |
 | GET | `/accounts/:botId` | Status satu akun |
 | POST | `/accounts/:botId/reconnect` | Putus lalu sambung ulang socket |
+| POST | `/accounts/:botId/history/request` | Minta full history sync ke HP (dipakai otomatis sekali untuk akun lama/tanpa riwayat) |
 | DELETE | `/accounts/:botId` | Logout perangkat + hapus akun/auth/media/data lokal |
 
 Contoh:
