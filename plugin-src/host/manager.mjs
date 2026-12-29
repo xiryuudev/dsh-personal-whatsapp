@@ -495,8 +495,9 @@ export class WhatsappManager {
     if (kind === 'group' && name) this.#store.upsertGroup(botId, canonicalId, { subject: name });
     const seconds = Number(chat.conversationTimestamp);
     const timestamp = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined;
-    const unreadCount = includeUnread && Number.isFinite(Number(chat.unreadCount))
-      ? Math.max(0, Math.floor(Number(chat.unreadCount))) : undefined;
+    const hasUnreadValue = includeUnread && chat.unreadCount !== null && chat.unreadCount !== undefined
+      && Number.isFinite(Number(chat.unreadCount));
+    const unreadCount = hasUnreadValue ? Math.floor(Number(chat.unreadCount)) : undefined;
     this.#store.applyChatMeta(botId, canonicalId, {
       kind,
       name,
@@ -517,9 +518,13 @@ export class WhatsappManager {
     if (!Array.isArray(chats)) return;
     for (const chat of chats) {
       if (!chat?.id) continue;
-      const unread = Number(chat.unreadCount);
-      const hasPositiveUnread = Number.isFinite(unread) && unread > 0;
-      const canonicalId = this.#applyChatMetadata(botId, chat, { includeUnread: !hasPositiveUnread });
+      const hasUnreadValue = chat.unreadCount !== null && chat.unreadCount !== undefined
+        && Number.isFinite(Number(chat.unreadCount));
+      const unread = hasUnreadValue ? Number(chat.unreadCount) : 0;
+      const hasPositiveUnread = hasUnreadValue && unread > 0;
+      const canonicalId = this.#applyChatMetadata(botId, chat, {
+        includeUnread: hasUnreadValue && !hasPositiveUnread,
+      });
       if (canonicalId && hasPositiveUnread) {
         // A positive unread count can arrive just before the message itself;
         // apply it after a short delay so the message is counted once.
