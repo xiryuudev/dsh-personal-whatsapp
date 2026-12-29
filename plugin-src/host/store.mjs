@@ -280,6 +280,40 @@ export class Store {
     }
   }
 
+  canonicalChatJid(botId, jid) {
+    const clean = typeof jid === 'string' ? jid.replace(/:\d+(?=@)/, '') : '';
+    if (!clean) return clean;
+    if (!clean.endsWith('@lid')) return clean;
+    return this.#db.prepare('SELECT pn_jid FROM lid_map WHERE bot_id = ? AND lid_jid = ?').get(botId, clean)?.pn_jid || clean;
+  }
+
+  mergeLidChat(botId, lidJid, pnJid) {
+    const lid = typeof lidJid === 'string' ? lidJid.replace(/:\d+(?=@)/, '') : '';
+    const pn = typeof pnJid === 'string' ? pnJid.replace(/:\d+(?=@)/, '') : '';
+    if (!lid.endsWith('@lid') || !pn.endsWith('@s.whatsapp.net') || lid === pn) return;
+    const source = this.#db.prepare('SELECT * FROM chats WHERE bot_id = ? AND jid = ?').get(botId, lid);
+    const target = this.#db.prepare('SELECT * FROM chats WHERE bot_id = ? AND jid = ?').get(botId, pn);
+    const hasLidMessages = this.#db.prepare('SELECT 1 AS found FROM messages WHERE bot_id = ? AND chat_jid = ? LIMIT 1').get(botId, lid);
+    if (!source && !hasLidMessages) return;
+    const now = Date.now();
+    if (!target) {
+      this.#db.prepare(`
+        INSERT INTO chats (bot_id, jid, kind, name, unread_count, last_message_id, last_message_preview, last_message_at, pinned, archived, updated_at)
+        VALUES (?, ?, 'direct', ?, 0, NULL, '', NULL, 0, 0, ?)
+      `).run(botId, pn, source?.name && !looksMaskedPhone(source.name) ? source.name : '', now);
+    }
+    this.#db.prepare(`
+      UPDATE OR IGNORE messages SET chat_jid = ?, sender_id = CASE WHEN sender_id = ? THEN ? ELSE sender_id END
+      WHERE bot_id = ? AND chat_jid = ?
+    `).run(pn, lid, pn, botId, lid);
+    this.#db.prepare('DELETE FROM messages WHERE bot_id = ? AND chat_jid = ?').run(botId, lid);
+    this.#db.prepare('UPDATE messages SET sender_id = ? WHERE bot_id = ? AND sender_id = ?').run(pn, botId, lid);
+    if (source) this.#db.prepare('DELETE FROM chats WHERE bot_id = ? AND jid = ?').run(botId, lid);
+    this.recomputeChat(botId, pn);
+    const name = this.resolveName(botId, pn) || this.resolveName(botId, lid);
+    if (name && !looksMaskedPhone(name)) this.setChatName(botId, pn, name);
+  }
+
   resolveMappedJid(botId, jid) {
     const clean = typeof jid === 'string' ? jid.replace(/:\d+(?=@)/, '') : '';
     if (!clean) return null;
@@ -329,6 +363,7 @@ export class Store {
       INSERT INTO lid_map (bot_id, lid_jid, pn_jid, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(bot_id, lid_jid) DO UPDATE SET pn_jid = excluded.pn_jid, updated_at = excluded.updated_at
     `).run(botId, lid, pn, now);
+    this.mergeLidChat(botId, lid, pn);
     const name = this.resolveName(botId, pn) || this.resolveName(botId, lid);
     if (name) {
       for (const target of [lid, pn]) {

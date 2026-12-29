@@ -32,6 +32,9 @@ eksternal maupun agent AI.
   menimpa nama asli. Perubahan kontak di HP (tambah/edit nama) masuk lewat
   event `contacts.upsert` / `lid-mapping.update` dan langsung memperbarui
   nama chat; tombol **Sync names** di tab Contacts memaksa resync app-state.
+- **Satu kontak = satu chat** — chat `@lid` dan `@s.whatsapp.net` untuk orang
+  yang sama digabung ke chat kanonik `@s.whatsapp.net` begitu pemetaan
+  LID↔PN diketahui (saat connect, history sync, atau pesan masuk).
 - **Avatar** — foto profil diambil on-demand lewat
   `/accounts/:botId/avatars/:jid`, di-cache 1 jam, dan otomatis divalidasi
   ulang bila URL foto berubah.

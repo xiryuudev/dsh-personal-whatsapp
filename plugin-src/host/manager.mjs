@@ -423,15 +423,16 @@ export class WhatsappManager {
   }
 
   #applyChatMetadata(botId, chat, { includeUnread = false } = {}) {
-    if (!chat?.id || chat.id === 'status@broadcast' || chat.id.endsWith('@newsletter')) return false;
+    if (!chat?.id || chat.id === 'status@broadcast' || chat.id.endsWith('@newsletter')) return null;
     const kind = chat.id.endsWith('@g.us') ? 'group' : 'direct';
+    const canonicalId = kind === 'direct' ? this.#store.canonicalChatJid(botId, chat.id) : chat.id;
     const name = this.#chatNameOf(chat);
-    if (kind === 'group' && name) this.#store.upsertGroup(botId, chat.id, { subject: name });
+    if (kind === 'group' && name) this.#store.upsertGroup(botId, canonicalId, { subject: name });
     const seconds = Number(chat.conversationTimestamp);
     const timestamp = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined;
     const unreadCount = includeUnread && Number.isFinite(Number(chat.unreadCount))
       ? Math.max(0, Math.floor(Number(chat.unreadCount))) : undefined;
-    this.#store.applyChatMeta(botId, chat.id, {
+    this.#store.applyChatMeta(botId, canonicalId, {
       kind,
       name,
       archived: typeof chat.archived === 'boolean' ? chat.archived : undefined,
@@ -439,7 +440,7 @@ export class WhatsappManager {
       timestamp,
       unreadCount,
     });
-    return true;
+    return canonicalId;
   }
 
   #upsertChats(botId, chats) {
@@ -471,7 +472,7 @@ export class WhatsappManager {
     let inserted = 0;
     for (const raw of messages) {
       try {
-        const normalized = normalizeMessage(raw, { botId, accountJid });
+        const normalized = this.#canonicalizeMessage(botId, normalizeMessage(raw, { botId, accountJid }));
         if (!normalized) continue;
         const fresh = this.#store.recordMessage({ ...normalized, isRead: true, imported: true });
         if (fresh) inserted += 1;
@@ -481,8 +482,9 @@ export class WhatsappManager {
     }
     let chatCount = 0;
     for (const chat of chats) {
-      if (!this.#applyChatMetadata(botId, chat)) continue;
-      this.#store.applyHistoryUnread(botId, chat.id, Number(chat.unreadCount ?? 0));
+      const canonicalId = this.#applyChatMetadata(botId, chat);
+      if (!canonicalId) continue;
+      this.#store.applyHistoryUnread(botId, canonicalId, Number(chat.unreadCount ?? 0));
       chatCount += 1;
     }
     this.#store.backfillChatNames(botId);
@@ -594,6 +596,22 @@ export class WhatsappManager {
     rt.reconnectTimer.unref?.();
   }
 
+  #canonicalizeMessage(botId, msg) {
+    if (!msg) return msg;
+    if (msg.chatKind === 'direct') {
+      const canonical = this.#store.canonicalChatJid(botId, msg.chatJid);
+      if (canonical !== msg.chatJid) {
+        if (msg.senderId === msg.chatJid) msg.senderId = canonical;
+        msg.chatJid = canonical;
+      }
+      if (msg.senderId && msg.senderId.endsWith('@lid')) {
+        const mapped = this.#store.resolveMappedJid(botId, msg.senderId);
+        if (mapped) msg.senderId = mapped;
+      }
+    }
+    return msg;
+  }
+
   #handleIncoming(botId, rt, raw) {
     const bot = this.#configStore.get(botId);
     const accountJid = rt.identity?.accountJid ?? bot?.accountJid ?? '';
@@ -602,7 +620,7 @@ export class WhatsappManager {
       this.#ingestLidPair(botId, key.remoteJid, key.remoteJidAlt);
       this.#ingestLidPair(botId, key.participant, key.participantAlt);
     }
-    const msg = normalizeMessage(raw, { botId, accountJid });
+    const msg = this.#canonicalizeMessage(botId, normalizeMessage(raw, { botId, accountJid }));
     if (!msg) return;
     const group = msg.chatKind === 'group';
     let chatName = '';
@@ -748,6 +766,7 @@ export class WhatsappManager {
   async sendText(botId, chatJid, { text, replyTo = null, format = 'plain' } = {}) {
     if (typeof text !== 'string' || !text.trim()) throw badRequest('Teks pesan tidak boleh kosong', 'empty-text');
     if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    chatJid = this.#store.canonicalChatJid(botId, chatJid);
     if (format !== 'plain' && format !== 'markdown') throw badRequest('format harus plain atau markdown');
     const { rt, sock } = this.#requireConnected(botId);
     const quoted = this.#quoteFor(botId, chatJid, replyTo);
@@ -774,6 +793,7 @@ export class WhatsappManager {
     if (!MEDIA_TYPES.has(kind)) throw badRequest('kind media tidak didukung');
     if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw badRequest('Data media kosong');
     if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    chatJid = this.#store.canonicalChatJid(botId, chatJid);
     const { rt, sock } = this.#requireConnected(botId);
     const quoted = this.#quoteFor(botId, chatJid, replyTo);
     const captionText = typeof caption === 'string' ? caption : '';
@@ -837,6 +857,7 @@ export class WhatsappManager {
   async markRead(botId, chatJid, { messageIds = null } = {}) {
     if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
     if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    chatJid = this.#store.canonicalChatJid(botId, chatJid);
     if (messageIds !== null && (!Array.isArray(messageIds) || messageIds.some(id => typeof id !== 'string'))) {
       throw badRequest('messageIds harus array string');
     }
@@ -863,6 +884,7 @@ export class WhatsappManager {
 
   async setTyping(botId, chatJid, state = 'paused') {
     if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    chatJid = this.#store.canonicalChatJid(botId, chatJid);
     if (!['composing', 'paused', 'available', 'unavailable'].includes(state)) {
       throw badRequest('state presence tidak valid');
     }
@@ -880,6 +902,7 @@ export class WhatsappManager {
     if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
     if (!MESSAGE_ID_PATTERN.test(messageId)) throw badRequest('messageId tidak valid');
     if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    chatJid = this.#store.canonicalChatJid(botId, chatJid);
     const row = this.#store.getMessageRow(botId, chatJid, messageId);
     if (!row) throw notFound('Pesan tidak ditemukan', 'unknown-message');
     this.#store.deleteMessageForMe(botId, chatJid, messageId);
@@ -892,6 +915,7 @@ export class WhatsappManager {
     if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
     if (!MESSAGE_ID_PATTERN.test(messageId)) throw badRequest('messageId tidak valid');
     if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    chatJid = this.#store.canonicalChatJid(botId, chatJid);
     const row = this.#store.getMessageRow(botId, chatJid, messageId);
     if (!row || row.deleted === 1) throw notFound('Pesan tidak ditemukan', 'unknown-message');
     if (!MEDIA_TYPES.has(row.type)) throw badRequest('Pesan ini bukan media');

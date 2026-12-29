@@ -233,14 +233,30 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
         messages: [],
       });
       assert.equal(store.resolveName(botId, lidChatJid), 'Farah');
-      assert.equal(store.listChats(botId).find(chat => chat.jid === lidChatJid).name, 'Farah');
-      // a live message with remoteJidAlt records the mapping too
+      const mergedChat = store.listChats(botId).find(chat => chat.jid === lidPn);
+      assert.equal(mergedChat.name, 'Farah');
+      assert.equal(store.listChats(botId).some(chat => chat.jid === lidChatJid), false);
+      // a live message with remoteJidAlt records the mapping too and lands in the PN chat
       sessions[0].state.opts.onMessage({
         key: { remoteJid: '888888888888@lid', remoteJidAlt: '628666666666@s.whatsapp.net', fromMe: false, id: 'LIVE1' },
         message: { conversation: 'hai' }, messageTimestamp: nowSec + 5, status: 1,
       });
       store.upsertContact(botId, '628666666666@s.whatsapp.net', { name: 'Gita' });
       assert.equal(store.resolveName(botId, '888888888888@lid'), 'Gita');
+      assert.equal(store.listMessages(botId, '628666666666@s.whatsapp.net', { limit: 5 }).messages[0].id, 'LIVE1');
+      assert.equal(store.listChats(botId).some(chat => chat.jid === '888888888888@lid'), false);
+
+      // pre-existing duplicate chats (LID + PN with separate histories) merge when mapping arrives
+      const dupLid = '555555555555@lid';
+      const dupPn = '628555000111@s.whatsapp.net';
+      store.ensureChat(botId, dupLid, 'direct', 'Dup');
+      store.ensureChat(botId, dupPn, 'direct', '');
+      store.recordMessage({ botId, chatJid: dupLid, chatKind: 'direct', id: 'DUP1', fromMe: false, senderId: dupLid, timestamp: 100, receivedAt: 100, type: 'text', text: 'dari lid', isRead: true });
+      store.recordMessage({ botId, chatJid: dupPn, chatKind: 'direct', id: 'DUP2', fromMe: false, senderId: dupPn, timestamp: 200, receivedAt: 200, type: 'text', text: 'dari pn', isRead: true });
+      sessions[0].state.handlers['lid-mapping.update']({ lid: dupLid, pn: dupPn });
+      assert.equal(store.listChats(botId).some(chat => chat.jid === dupLid), false);
+      assert.deepEqual(store.listMessages(botId, dupPn, { limit: 10 }).messages.map(m => m.id), ['DUP1', 'DUP2']);
+      assert.equal(store.listChats(botId).find(chat => chat.jid === dupPn).lastMessagePreview, 'dari pn');
 
       // adding a new contact on the phone emits contacts.upsert with name + lid;
       // name shows up on the LID chat without reconnecting
