@@ -23,6 +23,13 @@ eksternal maupun agent AI.
   riwayat saat perangkat baru ditautkan.
 - **Chat baru** — tombol **＋ New chat** di tab Chats membuka chat ke nomor
   telepon atau JID yang belum ada di history.
+- **Media preview & viewer** — gambar, stiker, video, dan audio dimuat otomatis
+  (lazy, hanya yang terlihat di layar); klik media membuka overlay dengan
+  zoom/rotate (gambar), kontrol video/audio, dan tombol Download.
+- **Paste media** — tempel (Ctrl+V) gambar/berkas langsung di composer chat.
+- **Nama kontak LID** — pemetaan LID↔PN dari auth, history sync, dan pesan
+  dipakai untuk mengambil nama kontak; nama samaran nomor (`+62•••`) tidak
+  menimpa nama asli.
 - **Avatar** — foto profil diambil on-demand lewat
   `/accounts/:botId/avatars/:jid`, di-cache 1 jam, dan otomatis divalidasi
   ulang bila URL foto berubah.

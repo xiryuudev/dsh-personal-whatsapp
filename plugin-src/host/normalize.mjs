@@ -61,6 +61,12 @@ function mediaSize(value) {
   }
 }
 
+function mediaDownloadable(media) {
+  return Boolean(media && typeof media === 'object'
+    && ((typeof media.url === 'string' && media.url)
+      || (typeof media.thumbnailDirectPath === 'string' && media.thumbnailDirectPath)));
+}
+
 function mediaInfoFromContent(content) {
   if (!content || typeof content !== 'object') return null;
   if (content.imageMessage) {
@@ -72,6 +78,7 @@ function mediaInfoFromContent(content) {
       name: null,
       duration: null,
       ptt: false,
+      available: mediaDownloadable(media),
     };
   }
   if (content.videoMessage) {
@@ -83,6 +90,7 @@ function mediaInfoFromContent(content) {
       name: media.fileName ?? null,
       duration: typeof media.seconds === 'number' ? media.seconds : null,
       ptt: false,
+      available: mediaDownloadable(media),
     };
   }
   if (content.audioMessage) {
@@ -94,6 +102,7 @@ function mediaInfoFromContent(content) {
       name: null,
       duration: typeof media.seconds === 'number' ? media.seconds : null,
       ptt: media.ptt === true,
+      available: mediaDownloadable(media),
     };
   }
   if (content.documentMessage) {
@@ -105,6 +114,7 @@ function mediaInfoFromContent(content) {
       name: media.fileName ?? 'document',
       duration: null,
       ptt: false,
+      available: mediaDownloadable(media),
     };
   }
   if (content.stickerMessage) {
@@ -116,6 +126,7 @@ function mediaInfoFromContent(content) {
       name: null,
       duration: null,
       ptt: false,
+      available: mediaDownloadable(media),
     };
   }
   return null;
@@ -245,7 +256,7 @@ export function normalizeMessage(raw, {
     mediaPtt: media?.ptt === true,
     mediaDownloaded: false,
     mediaPath: null,
-    mediaError: null,
+    mediaError: media && media.available === false ? 'media-unavailable' : null,
     replyToId: reply?.id ?? null,
     replyToSender: reply?.sender ?? null,
     replyToText: reply?.text ?? null,
@@ -253,6 +264,25 @@ export function normalizeMessage(raw, {
     isRead: fromMe,
     imported: false,
   };
+}
+
+export function rawMediaDownloadable(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  let content = raw.message;
+  const wrappers = [
+    'ephemeralMessage', 'viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension',
+    'documentWithCaptionMessage', 'editedMessage', 'associatedChildMessage',
+  ];
+  for (let depth = 0; depth < 5 && content && typeof content === 'object'; depth += 1) {
+    const wrapper = wrappers.find(key => content[key]?.message);
+    if (!wrapper) break;
+    content = content[wrapper].message;
+  }
+  if (!content || typeof content !== 'object') return false;
+  for (const key of ['imageMessage', 'videoMessage', 'audioMessage', 'documentMessage', 'stickerMessage']) {
+    if (content[key] && typeof content[key] === 'object') return mediaDownloadable(content[key]);
+  }
+  return false;
 }
 
 export function parseRawMessage(rawText) {

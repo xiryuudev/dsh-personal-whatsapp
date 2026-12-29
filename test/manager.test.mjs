@@ -152,7 +152,7 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
       // media download on demand, cached afterwards
       sessions[0].state.opts.onMessage({
         key: { remoteJid: chatJid, fromMe: false, id: 'IMGIN' },
-        message: { imageMessage: { mimetype: 'image/jpeg', caption: 'masuk', fileLength: '5' } },
+        message: { imageMessage: { mimetype: 'image/jpeg', caption: 'masuk', fileLength: '5', url: 'https://mmg.whatsapp.net/img' } },
         messageTimestamp: nowSec + 2, status: 1,
       });
       const file = await manager.getMediaFile(botId, chatJid, 'IMGIN');
@@ -220,6 +220,26 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
       sessions[0].state.handlers['chats.upsert']([{ id: upsertJid, name: '', unreadCount: 0 }]);
       sessions[0].state.handlers['contacts.update']([{ id: upsertJid, notify: 'Eka' }]);
       assert.equal(store.listChats(botId).find(chat => chat.jid === upsertJid).name, 'Eka');
+
+      // LID chats resolve names through the LID<->PN mapping (history + contacts)
+      const lidChatJid = '999999999999@lid';
+      const lidPn = '628777777777@s.whatsapp.net';
+      sessions[0].state.handlers['messaging-history.set']({
+        syncType: 'RECENT',
+        lidPnMappings: [{ lid: lidChatJid, pn: lidPn }],
+        contacts: [{ id: lidPn, name: 'Farah' }],
+        chats: [{ id: lidChatJid, unreadCount: 0 }],
+        messages: [],
+      });
+      assert.equal(store.resolveName(botId, lidChatJid), 'Farah');
+      assert.equal(store.listChats(botId).find(chat => chat.jid === lidChatJid).name, 'Farah');
+      // a live message with remoteJidAlt records the mapping too
+      sessions[0].state.opts.onMessage({
+        key: { remoteJid: '888888888888@lid', remoteJidAlt: '628666666666@s.whatsapp.net', fromMe: false, id: 'LIVE1' },
+        message: { conversation: 'hai' }, messageTimestamp: nowSec + 5, status: 1,
+      });
+      store.upsertContact(botId, '628666666666@s.whatsapp.net', { name: 'Gita' });
+      assert.equal(store.resolveName(botId, '888888888888@lid'), 'Gita');
 
       // reconnect swaps runtime
       queue.push(makeSessionFactory({ accountJid, name: 'Test Bot' }, s => s.resolveReady()));

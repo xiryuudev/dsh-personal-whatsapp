@@ -4,6 +4,21 @@ import { DatabaseSync } from 'node:sqlite';
 
 const MEDIA_TYPES = new Set(['image', 'video', 'audio', 'document', 'sticker']);
 
+function looksMaskedPhone(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return true;
+  if (/[∙•]/.test(text)) return true;
+  return /^\+?[\d\s().-]+$/.test(text);
+}
+
+function preferredName(name, notifyName) {
+  const primary = String(name ?? '').trim();
+  const secondary = String(notifyName ?? '').trim();
+  if (primary && !looksMaskedPhone(primary)) return primary;
+  if (secondary && !looksMaskedPhone(secondary)) return secondary;
+  return primary || secondary;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS accounts (
   bot_id TEXT PRIMARY KEY,
@@ -66,6 +81,14 @@ CREATE TABLE IF NOT EXISTS contacts (
   updated_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (bot_id, jid)
 );
+CREATE TABLE IF NOT EXISTS lid_map (
+  bot_id TEXT NOT NULL,
+  lid_jid TEXT NOT NULL,
+  pn_jid TEXT NOT NULL,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (bot_id, lid_jid)
+);
+CREATE INDEX IF NOT EXISTS idx_lid_map_pn ON lid_map(bot_id, pn_jid);
 CREATE TABLE IF NOT EXISTS groups (
   bot_id TEXT NOT NULL,
   jid TEXT NOT NULL,
@@ -98,6 +121,11 @@ function previewForMessage(message) {
 export function messageFromRow(row) {
   if (!row) return null;
   const hasMedia = MEDIA_TYPES.has(row.type);
+  let mediaError = row.media_error ?? null;
+  const downloaded = row.media_downloaded === 1;
+  if (hasMedia && !downloaded && !mediaError && row.raw && !rawMediaAvailable(row.raw)) {
+    mediaError = 'media-unavailable';
+  }
   return {
     id: row.id,
     botId: row.bot_id,
@@ -115,8 +143,8 @@ export function messageFromRow(row) {
       name: row.media_name ?? null,
       duration: row.media_duration ?? null,
       ptt: row.media_ptt === 1,
-      downloaded: row.media_downloaded === 1,
-      error: row.media_error ?? null,
+      downloaded,
+      error: mediaError,
     } : null,
     replyTo: row.reply_to_id ? {
       id: row.reply_to_id,
@@ -136,7 +164,7 @@ function chatFromRow(row) {
     botId: row.bot_id,
     jid: row.jid,
     kind: row.kind,
-    name: row.name || row.jid,
+    name: row.display_name || row.name || row.jid,
     unreadCount: Number(row.unread_count) || 0,
     lastMessageId: row.last_message_id ?? null,
     lastMessagePreview: row.last_message_preview ?? '',
@@ -145,6 +173,35 @@ function chatFromRow(row) {
     archived: row.archived === 1,
     updatedAt: Number(row.updated_at) || 0,
   };
+}
+
+const RAW_MEDIA_KEYS = ['imageMessage', 'videoMessage', 'audioMessage', 'documentMessage', 'stickerMessage'];
+const RAW_WRAPPERS = [
+  'ephemeralMessage', 'viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension',
+  'documentWithCaptionMessage', 'editedMessage', 'associatedChildMessage',
+];
+
+function rawMediaPayload(rawText) {
+  if (!rawText) return null;
+  let raw;
+  try { raw = JSON.parse(rawText); } catch { return null; }
+  let content = raw?.message;
+  for (let depth = 0; depth < 5 && content && typeof content === 'object'; depth += 1) {
+    const wrapper = RAW_WRAPPERS.find(key => content[key]?.message);
+    if (!wrapper) break;
+    content = content[wrapper].message;
+  }
+  if (!content || typeof content !== 'object') return null;
+  for (const key of RAW_MEDIA_KEYS) {
+    if (content[key] && typeof content[key] === 'object') return content[key];
+  }
+  return null;
+}
+
+function rawMediaAvailable(rawText) {
+  const payload = rawMediaPayload(rawText);
+  return Boolean(payload && ((typeof payload.url === 'string' && payload.url)
+    || (typeof payload.thumbnailDirectPath === 'string' && payload.thumbnailDirectPath)));
 }
 
 export class Store {
@@ -207,13 +264,99 @@ export class Store {
 
   setChatName(botId, jid, name) {
     if (!name) return;
+    const clean = String(name).slice(0, 200);
+    if (looksMaskedPhone(clean)) return;
     const now = Date.now();
-    this.#db.prepare('UPDATE chats SET name = ?, updated_at = ? WHERE bot_id = ? AND jid = ?')
-      .run(String(name).slice(0, 200), now, botId, jid);
-    this.#db.prepare('UPDATE contacts SET name = ?, updated_at = ? WHERE bot_id = ? AND jid = ?')
-      .run(String(name).slice(0, 200), now, botId, jid);
-    this.#db.prepare('UPDATE groups SET subject = ?, updated_at = ? WHERE bot_id = ? AND jid = ?')
-      .run(String(name).slice(0, 200), now, botId, jid);
+    const targets = new Set([jid]);
+    const mapped = this.resolveMappedJid(botId, jid);
+    if (mapped) targets.add(mapped);
+    for (const target of targets) {
+      this.#db.prepare('UPDATE chats SET name = ?, updated_at = ? WHERE bot_id = ? AND jid = ?')
+        .run(clean, now, botId, target);
+      this.#db.prepare('UPDATE contacts SET name = ?, updated_at = ? WHERE bot_id = ? AND jid = ?')
+        .run(clean, now, botId, target);
+      this.#db.prepare('UPDATE groups SET subject = ?, updated_at = ? WHERE bot_id = ? AND jid = ?')
+        .run(clean, now, botId, target);
+    }
+  }
+
+  resolveMappedJid(botId, jid) {
+    const clean = typeof jid === 'string' ? jid.replace(/:\d+(?=@)/, '') : '';
+    if (!clean) return null;
+    if (clean.endsWith('@lid')) {
+      return this.#db.prepare('SELECT pn_jid FROM lid_map WHERE bot_id = ? AND lid_jid = ?').get(botId, clean)?.pn_jid ?? null;
+    }
+    if (clean.endsWith('@s.whatsapp.net')) {
+      return this.#db.prepare('SELECT lid_jid FROM lid_map WHERE bot_id = ? AND pn_jid = ? LIMIT 1').get(botId, clean)?.lid_jid ?? null;
+    }
+    return null;
+  }
+
+  resolveName(botId, jid) {
+    const clean = typeof jid === 'string' ? jid.replace(/:\d+(?=@)/, '') : '';
+    if (!clean) return '';
+    const lookup = (target) => this.#db.prepare(`
+      SELECT name, notify_name FROM contacts WHERE bot_id = ? AND jid = ?
+    `).get(botId, target);
+    const direct = lookup(clean);
+    const directName = direct ? preferredName(direct.name, direct.notify_name) : '';
+    if (directName && !looksMaskedPhone(directName)) return directName;
+    const mapped = this.resolveMappedJid(botId, clean);
+    if (mapped) {
+      const mappedRow = lookup(mapped);
+      const mappedName = mappedRow ? preferredName(mappedRow.name, mappedRow.notify_name) : '';
+      if (mappedName && !looksMaskedPhone(mappedName)) return mappedName;
+    }
+    if (directName) return directName;
+    return this.latestSenderName(botId, clean) || '';
+  }
+
+  latestSenderName(botId, chatJid) {
+    const row = this.#db.prepare(`
+      SELECT sender_name FROM messages
+      WHERE bot_id = ? AND chat_jid = ? AND from_me = 0 AND sender_name <> ''
+      ORDER BY timestamp DESC LIMIT 1
+    `).get(botId, chatJid);
+    return row?.sender_name || '';
+  }
+
+  upsertLidMapping(botId, lidJid, pnJid) {
+    const lid = typeof lidJid === 'string' ? lidJid.replace(/:\d+(?=@)/, '') : '';
+    const pn = typeof pnJid === 'string' ? pnJid.replace(/:\d+(?=@)/, '') : '';
+    if (!lid.endsWith('@lid') || !pn.endsWith('@s.whatsapp.net')) return false;
+    const now = Date.now();
+    this.#db.prepare(`
+      INSERT INTO lid_map (bot_id, lid_jid, pn_jid, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(bot_id, lid_jid) DO UPDATE SET pn_jid = excluded.pn_jid, updated_at = excluded.updated_at
+    `).run(botId, lid, pn, now);
+    const name = this.resolveName(botId, pn) || this.resolveName(botId, lid);
+    if (name) {
+      for (const target of [lid, pn]) {
+        this.#db.prepare(`
+          UPDATE contacts SET name = ?, updated_at = ? WHERE bot_id = ? AND jid = ? AND (name = '' OR name IS NULL)
+        `).run(String(name).slice(0, 200), now, botId, target);
+        this.#db.prepare(`
+          UPDATE chats SET name = ?, updated_at = ? WHERE bot_id = ? AND jid = ? AND (name = '' OR name IS NULL)
+        `).run(String(name).slice(0, 200), now, botId, target);
+      }
+    }
+    return true;
+  }
+
+  backfillChatNames(botId) {
+    const rows = this.#db.prepare(`
+      SELECT jid FROM chats WHERE bot_id = ? AND (name = '' OR name IS NULL)
+    `).all(botId);
+    let updated = 0;
+    const now = Date.now();
+    for (const row of rows) {
+      const name = this.resolveName(botId, row.jid);
+      if (!name) continue;
+      this.#db.prepare('UPDATE chats SET name = ?, updated_at = ? WHERE bot_id = ? AND jid = ?')
+        .run(String(name).slice(0, 200), now, botId, row.jid);
+      updated += 1;
+    }
+    return updated;
   }
 
   getChat(botId, jid) {
@@ -288,22 +431,36 @@ export class Store {
     }
     params.push(capped);
     const rows = this.#db.prepare(`
-      SELECT c.*, COALESCE(
-        NULLIF(c.name, ''),
-        (SELECT COALESCE(NULLIF(ct.name, ''), NULLIF(ct.notify_name, '')) FROM contacts ct
-          WHERE ct.bot_id = c.bot_id AND ct.jid = c.jid
-            AND (ct.name <> '' OR ct.notify_name <> '')),
-        (SELECT g.subject FROM groups g WHERE g.bot_id = c.bot_id AND g.jid = c.jid AND g.subject <> ''),
-        ''
-      ) AS display_name
+      SELECT c.*,
+        (SELECT ct.name FROM contacts ct WHERE ct.bot_id = c.bot_id AND ct.jid = c.jid) AS direct_name,
+        (SELECT ct.notify_name FROM contacts ct WHERE ct.bot_id = c.bot_id AND ct.jid = c.jid) AS direct_notify,
+        (SELECT ct.name FROM lid_map lm
+          JOIN contacts ct ON ct.bot_id = lm.bot_id
+            AND ct.jid = CASE WHEN c.jid LIKE '%@lid' THEN lm.pn_jid ELSE lm.lid_jid END
+          WHERE lm.bot_id = c.bot_id AND (lm.lid_jid = c.jid OR lm.pn_jid = c.jid) LIMIT 1) AS mapped_name,
+        (SELECT ct.notify_name FROM lid_map lm
+          JOIN contacts ct ON ct.bot_id = lm.bot_id
+            AND ct.jid = CASE WHEN c.jid LIKE '%@lid' THEN lm.pn_jid ELSE lm.lid_jid END
+          WHERE lm.bot_id = c.bot_id AND (lm.lid_jid = c.jid OR lm.pn_jid = c.jid) LIMIT 1) AS mapped_notify,
+        (SELECT g.subject FROM groups g WHERE g.bot_id = c.bot_id AND g.jid = c.jid AND g.subject <> '') AS group_subject
       FROM chats c WHERE ${where}
       ORDER BY COALESCE(c.last_message_at, 0) DESC, c.updated_at DESC LIMIT ?
     `).all(...params);
-    return rows.map(row => ({
-      ...chatFromRow(row),
-      name: row.display_name || row.jid,
-      hasMessages: row.last_message_id !== null,
-    }));
+    return rows.map(row => {
+      const direct = preferredName(row.direct_name, row.direct_notify);
+      const mapped = preferredName(row.mapped_name, row.mapped_notify);
+      let display = '';
+      if (row.name && !looksMaskedPhone(row.name) && row.name !== row.jid) display = row.name;
+      if (!display) display = [direct, mapped, row.group_subject]
+        .find(value => value && !looksMaskedPhone(value)) || '';
+      if (!display) display = this.latestSenderName(botId, row.jid) || '';
+      if (!display) display = direct || mapped || row.group_subject || row.name || row.jid;
+      return {
+        ...chatFromRow(row),
+        name: display || row.jid,
+        hasMessages: row.last_message_id !== null,
+      };
+    });
   }
 
   recordMessage(message) {
@@ -389,11 +546,7 @@ export class Store {
       const key = `${row.bot_id}:${row.sender_id}`;
       let name = cache.get(key);
       if (name === undefined) {
-        const found = this.#db.prepare(`
-          SELECT COALESCE(NULLIF(name, ''), NULLIF(notify_name, '')) AS n
-          FROM contacts WHERE bot_id = ? AND jid = ?
-        `).get(row.bot_id, row.sender_id);
-        name = found?.n || '';
+        name = this.resolveName(row.bot_id, row.sender_id);
         cache.set(key, name);
       }
       return name ? { ...row, sender_name: name } : row;
@@ -538,15 +691,12 @@ export class Store {
         notify_name = CASE WHEN excluded.notify_name <> '' THEN excluded.notify_name ELSE contacts.notify_name END,
         updated_at = excluded.updated_at
     `).run(botId, jid, String(name).slice(0, 200), String(notifyName).slice(0, 200), now);
-    if (name) {
-      this.#db.prepare(`
-        UPDATE chats SET name = ?, updated_at = ? WHERE bot_id = ? AND jid = ? AND (name = '' OR name IS NULL)
-      `).run(String(name).slice(0, 200), now, botId, jid);
-    }
+    const realName = preferredName(name, notifyName);
+    if (realName && !looksMaskedPhone(realName)) this.setChatName(botId, jid, realName);
   }
 
   listContacts(botId, { q = '', limit = 300 } = {}) {
-    const capped = Math.min(Math.max(Number(limit) || 300, 1), 1000);
+    const capped = Math.min(Math.max(Number(limit) || 300, 1), 5000);
     const params = [botId];
     let where = 'bot_id = ?';
     if (q) {
@@ -555,15 +705,47 @@ export class Store {
       params.push(like, like, like);
     }
     params.push(capped);
-    const contacts = this.#db.prepare(`
+    const rawContacts = this.#db.prepare(`
       SELECT * FROM contacts WHERE ${where} ORDER BY COALESCE(NULLIF(name,''), NULLIF(notify_name,''), jid) COLLATE NOCASE LIMIT ?
     `).all(...params).map(row => ({
       jid: row.jid,
-      name: row.name || row.notify_name || row.jid,
+      name: preferredName(row.name, row.notify_name) || row.jid,
       notifyName: row.notify_name || null,
       updatedAt: Number(row.updated_at) || 0,
       kind: 'direct',
     }));
+    const mappings = this.#db.prepare('SELECT lid_jid, pn_jid FROM lid_map WHERE bot_id = ?').all(botId);
+    const pnForLid = new Map(mappings.map(row => [row.lid_jid, row.pn_jid]));
+    const knownJids = new Set(rawContacts.map(contact => contact.jid));
+    const contacts = [];
+    for (const contact of rawContacts) {
+      if (contact.jid.endsWith('@lid')) {
+        const mapped = pnForLid.get(contact.jid);
+        if (mapped && knownJids.has(mapped)) continue;
+      }
+      contacts.push(contact);
+    }
+    const listed = new Set(contacts.map(contact => contact.jid));
+    if (!q) {
+      const chatRows = this.#db.prepare(`
+        SELECT jid, name FROM chats WHERE bot_id = ? AND kind = 'direct'
+      `).all(botId);
+      for (const chat of chatRows) {
+        if (listed.has(chat.jid)) continue;
+        const mapped = pnForLid.get(chat.jid) || null;
+        if (mapped && listed.has(mapped)) continue;
+        const name = this.resolveName(botId, chat.jid) || chat.name || '';
+        if (!name) continue;
+        listed.add(chat.jid);
+        contacts.push({
+          jid: chat.jid,
+          name,
+          notifyName: null,
+          updatedAt: 0,
+          kind: 'direct',
+        });
+      }
+    }
     const groupParams = [botId];
     let groupWhere = 'bot_id = ?';
     if (q) {

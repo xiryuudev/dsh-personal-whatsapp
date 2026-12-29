@@ -258,7 +258,7 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       requireAccount(botId);
       return { contacts: store.listContacts(botId, {
         q: typeof q === 'string' ? q.trim() : '',
-        limit: limitParam(limit, 300, 1000),
+        limit: limitParam(limit, 300, 5000),
       }) };
     },
 

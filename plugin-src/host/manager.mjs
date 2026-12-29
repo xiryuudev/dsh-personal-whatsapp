@@ -17,7 +17,7 @@ import { createWhatsappWebSession } from '../../src/channels/whatsapp/whatsapp-w
 import { deriveWhatsappBotId, maskWhatsappAccount } from '../../src/channels/whatsapp/config-store.mjs';
 import { markdownToWhatsapp } from '../../src/channels/whatsapp/whatsapp-markdown.mjs';
 import { AppError, badRequest, notFound, upstream } from './errors.mjs';
-import { extensionForMime, normalizeMessage, parseRawMessage, quotedForRow, splitMessageText } from './normalize.mjs';
+import { extensionForMime, normalizeMessage, parseRawMessage, quotedForRow, rawMediaDownloadable, splitMessageText } from './normalize.mjs';
 
 const RECONNECT_DELAYS_MS = [1_000, 3_000, 5_000, 10_000, 30_000, 60_000];
 const SEND_TIMEOUT_MS = 60_000;
@@ -52,6 +52,29 @@ function safeFileName(value, fallback = 'document') {
 function hardenDir(path) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   try { chmodSync(path, 0o700); } catch { /* ignore */ }
+}
+
+function pickRealName(name, notify) {
+  const primary = typeof name === 'string' ? name.trim() : '';
+  const secondary = typeof notify === 'string' ? notify.trim() : '';
+  const masked = (value) => !value || /[∙•]/.test(value) || /^\+?[\d\s().-]+$/.test(value);
+  if (primary && !masked(primary)) return primary;
+  if (secondary && !masked(secondary)) return secondary;
+  return primary || secondary;
+}
+
+function normalizeLid(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const text = value.trim();
+  if (text.includes('@')) return text.endsWith('@lid') && JID_PATTERN.test(text) ? text : null;
+  return /^\d+$/.test(text) ? `${text}@lid` : null;
+}
+
+function normalizePn(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const text = value.trim();
+  if (text.includes('@')) return text.endsWith('@s.whatsapp.net') && JID_PATTERN.test(text) ? text : null;
+  return /^\d+$/.test(text) ? `${text}@s.whatsapp.net` : null;
 }
 
 function removeDir(path) {
@@ -226,6 +249,7 @@ export class WhatsappManager {
 
     const authDir = join(this.#authRoot, bot.authDirectory);
     hardenDir(authDir);
+    this.#importAuthLidMappings(botId, authDir);
     const generation = ++this.#generation;
     const abort = new AbortController();
     const rt = {
@@ -336,6 +360,37 @@ export class WhatsappManager {
     guard('groups.update', upsertGroups);
   }
 
+  #ingestLidPair(botId, left, right) {
+    const a = normalizeLid(left) || normalizePn(left);
+    const b = normalizeLid(right) || normalizePn(right);
+    if (!a || !b) return;
+    const lid = a.endsWith('@lid') ? a : b.endsWith('@lid') ? b : null;
+    const pn = a.endsWith('@s.whatsapp.net') ? a : b.endsWith('@s.whatsapp.net') ? b : null;
+    if (!lid || !pn) return;
+    this.#store.upsertLidMapping(botId, lid, pn);
+  }
+
+  #importAuthLidMappings(botId, authDir) {
+    let entries = [];
+    try { entries = readdirSync(authDir); } catch { return 0; }
+    let count = 0;
+    for (const name of entries) {
+      if (!name.startsWith('lid-mapping-') || !name.endsWith('.json')) continue;
+      const stem = name.slice('lid-mapping-'.length, -'.json'.length);
+      let value;
+      try { value = JSON.parse(readFileSync(join(authDir, name), 'utf8')); } catch { continue; }
+      if (typeof value !== 'string' || !/^\d+$/.test(value)) continue;
+      const reverse = stem.endsWith('_reverse');
+      const base = reverse ? stem.slice(0, -'_reverse'.length) : stem;
+      if (!/^\d+$/.test(base)) continue;
+      const lidUser = reverse ? base : value;
+      const pnUser = reverse ? value : base;
+      if (this.#store.upsertLidMapping(botId, `${lidUser}@lid`, `${pnUser}@s.whatsapp.net`)) count += 1;
+    }
+    if (count > 0) this.#store.backfillChatNames(botId);
+    return count;
+  }
+
   #ingestContacts(botId, contacts) {
     if (!Array.isArray(contacts)) return;
     for (const contact of contacts) {
@@ -346,11 +401,17 @@ export class WhatsappManager {
       if (!name && !notify) continue;
       const ids = new Set();
       for (const candidate of [contact.id, contact.lid, contact.phoneNumber]) {
-        if (typeof candidate === 'string' && JID_PATTERN.test(candidate)) ids.add(candidate);
+        if (typeof candidate !== 'string' || !candidate.trim()) continue;
+        const normalized = normalizeLid(candidate) || normalizePn(candidate);
+        if (normalized) ids.add(normalized);
       }
+      const lid = [...ids].find(id => id.endsWith('@lid'));
+      const pn = [...ids].find(id => id.endsWith('@s.whatsapp.net'));
+      if (lid && pn) this.#store.upsertLidMapping(botId, lid, pn);
+      const realName = pickRealName(name, notify);
       for (const id of ids) {
         this.#store.upsertContact(botId, id, { name, notifyName: notify });
-        if (name) this.#store.setChatName(botId, id, name);
+        if (realName) this.#store.setChatName(botId, id, realName);
       }
     }
   }
@@ -397,6 +458,14 @@ export class WhatsappManager {
     const chats = Array.isArray(payload.chats) ? payload.chats : [];
     const contacts = Array.isArray(payload.contacts) ? payload.contacts : [];
     const messages = Array.isArray(payload.messages) ? payload.messages : [];
+    for (const pair of Array.isArray(payload.lidPnMappings) ? payload.lidPnMappings : []) {
+      this.#ingestLidPair(botId, pair?.lid, pair?.pn);
+    }
+    for (const chat of chats) {
+      if (!chat?.id) continue;
+      if (chat.id.endsWith('@lid') && chat.pnJid) this.#ingestLidPair(botId, chat.id, chat.pnJid);
+      if (chat.id.endsWith('@s.whatsapp.net') && chat.lidJid) this.#ingestLidPair(botId, chat.lidJid, chat.id);
+    }
     if (contacts.length > 0) this.#ingestContacts(botId, contacts);
     let inserted = 0;
     for (const raw of messages) {
@@ -415,6 +484,7 @@ export class WhatsappManager {
       this.#store.applyHistoryUnread(botId, chat.id, Number(chat.unreadCount ?? 0));
       chatCount += 1;
     }
+    this.#store.backfillChatNames(botId);
     this.#logger.info?.(
       `[personal-whatsapp] history sync (${payload.syncType ?? '?'}) ${botId}: ${chatCount} chats, ${inserted} new messages, ${contacts.length} contacts`,
     );
@@ -455,6 +525,7 @@ export class WhatsappManager {
         this.#logger.warn?.(`[personal-whatsapp] failed to persist connectedAt: ${error?.message ?? error}`);
       }
     }
+    this.#store.backfillChatNames(botId);
     const sock = session.socket;
     if (typeof sock?.groupFetchAllParticipating === 'function') {
       void Promise.resolve(sock.groupFetchAllParticipating()).then((all) => {
@@ -525,6 +596,11 @@ export class WhatsappManager {
   #handleIncoming(botId, rt, raw) {
     const bot = this.#configStore.get(botId);
     const accountJid = rt.identity?.accountJid ?? bot?.accountJid ?? '';
+    const key = raw?.key;
+    if (key) {
+      this.#ingestLidPair(botId, key.remoteJid, key.remoteJidAlt);
+      this.#ingestLidPair(botId, key.participant, key.participantAlt);
+    }
     const msg = normalizeMessage(raw, { botId, accountJid });
     if (!msg) return;
     const group = msg.chatKind === 'group';
@@ -810,31 +886,43 @@ export class WhatsappManager {
       }
     }
     const raw = parseRawMessage(row.raw);
-    if (!raw) {
+    if (!raw || !rawMediaDownloadable(raw)) {
       this.#store.updateMedia(botId, chatJid, messageId, { error: 'media-unavailable' });
-      throw new AppError(410, 'media-unavailable', 'Media tidak tersedia (riwayat lama tanpa file)');
+      throw new AppError(410, 'media-unavailable', 'Media tidak tersedia (view-once atau riwayat tanpa file)');
     }
     const rt = this.#runtimes.get(botId);
     if (!rt?.connected || !rt.session?.socket) {
       throw new AppError(503, 'account-not-connected', 'Akun WhatsApp belum terhubung untuk mengunduh media');
     }
     let buffer;
-    try {
-      const sock = rt.session.socket;
-      const download = this.#downloadMedia(
-        { key: raw.key, message: raw.message },
-        'buffer',
-        {},
-        {
-          logger: this.#logger,
-          reuploadRequest: (message) => sock.updateMediaMessage(message),
-        },
-      );
-      buffer = await withTimeout(download, MEDIA_DOWNLOAD_TIMEOUT_MS, 'Unduhan media timeout');
-    } catch (error) {
-      this.#store.updateMedia(botId, chatJid, messageId, { error: (error?.message ?? 'download failed').slice(0, 200) });
-      if (error instanceof AppError) throw error;
-      throw new AppError(410, 'media-unavailable', 'Media gagal diunduh; kemungkinan sudah kedaluwarsa di server WhatsApp');
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const sock = rt.session.socket;
+        const download = this.#downloadMedia(
+          { key: raw.key, message: raw.message },
+          'buffer',
+          {},
+          {
+            logger: this.#logger,
+            reuploadRequest: (message) => sock.updateMediaMessage(message),
+          },
+        );
+        buffer = await withTimeout(download, MEDIA_DOWNLOAD_TIMEOUT_MS, 'Unduhan media timeout');
+        lastError = null;
+        break;
+      } catch (error) {
+        lastError = error;
+        if (attempt === 0) await new Promise(resolveDelay => setTimeout(resolveDelay, 500));
+      }
+    }
+    if (lastError) {
+      this.#store.updateMedia(botId, chatJid, messageId, { error: (lastError?.message ?? 'download failed').slice(0, 200) });
+      if (lastError instanceof AppError) throw lastError;
+      const unavailable = /not a media message|no message present/i.test(lastError?.message ?? '');
+      throw new AppError(410, 'media-unavailable', unavailable
+        ? 'Media tidak tersedia (view-once atau riwayat tanpa file)'
+        : 'Media gagal diunduh; coba lagi');
     }
     if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
       throw new AppError(410, 'media-unavailable', 'Media kosong atau tidak tersedia');

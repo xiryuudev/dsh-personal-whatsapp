@@ -88,6 +88,20 @@ test('normalizeMessage extracts media metadata, reply context and ignores noise'
     messageTimestamp: nowSec,
   }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
   assert.equal(status, null);
+
+  const viewOnceNoUrl = normalizeMessage({
+    key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'VO1' },
+    message: { imageMessage: { mimetype: 'image/jpeg', viewOnce: true, fileLength: '10' } },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(viewOnceNoUrl.type, 'image');
+  assert.equal(viewOnceNoUrl.mediaError, 'media-unavailable');
+  const downloadable = normalizeMessage({
+    key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'IM2' },
+    message: { imageMessage: { mimetype: 'image/jpeg', url: 'https://mmg.whatsapp.net/x' } },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(downloadable.mediaError, null);
 });
 
 test('quotedForRow supports synthetic quotes without raw data', () => {

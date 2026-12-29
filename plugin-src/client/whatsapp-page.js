@@ -131,62 +131,257 @@ function StatusBadge({ state, t }) {
   return h('span', { className: cx('dpwa-badge', statusClass(state)) }, t(`status.${state}`) || state);
 }
 
-function MessageMedia({ t, accountId, message, onToast }) {
+const mediaQueue = { active: 0, queue: [] };
+const MEDIA_CONCURRENCY = 3;
+
+function enqueueMedia(task) {
+  return new Promise((resolve, reject) => {
+    const run = () => {
+      mediaQueue.active += 1;
+      Promise.resolve().then(task).then(resolve, reject).finally(() => {
+        mediaQueue.active -= 1;
+        const next = mediaQueue.queue.shift();
+        if (next) next();
+      });
+    };
+    if (mediaQueue.active < MEDIA_CONCURRENCY) run();
+    else mediaQueue.queue.push(run);
+  });
+}
+
+function useMediaUrl(path, { auto = true, available = true } = {}) {
   const [url, setUrl] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [visible, setVisible] = useState(false);
+  const [nonce, setNonce] = useState(0);
+  const ref = useRef(null);
+
+  useEffect(() => {
+    if (!auto || !available) return undefined;
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: '240px' });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [auto, available]);
+
+  useEffect(() => {
+    if (!auto || !available || !visible) return undefined;
+    let cancelled = false;
+    let objectUrl = null;
+    setLoading(true);
+    setError(null);
+    enqueueMedia(() => api.blob(path)).then((blob) => {
+      if (cancelled) return;
+      objectUrl = URL.createObjectURL(blob);
+      setUrl(objectUrl);
+    }).catch((cause) => {
+      if (!cancelled) setError(cause?.message || 'error');
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [path, auto, available, visible, nonce]);
+
+  const retry = useCallback(() => {
+    setError(null);
+    setNonce(value => value + 1);
+  }, []);
+
+  return { ref, url, loading, error, retry, available };
+}
+
+function MediaOverlay({ t, media, onClose, onToast }) {
+  const { path, type, name, size } = media;
+  const [url, setUrl] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [zoom, setZoom] = useState(1);
+  const [rotation, setRotation] = useState(0);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const dragRef = useRef(null);
+  const isImage = type === 'image' || type === 'sticker';
+  const isVideo = type === 'video';
+  const isAudio = type === 'audio';
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl = null;
+    setLoading(true);
+    setError(null);
+    setUrl(null);
+    setZoom(1);
+    setRotation(0);
+    setPan({ x: 0, y: 0 });
+    api.blob(path).then((blob) => {
+      if (cancelled) return;
+      objectUrl = URL.createObjectURL(blob);
+      setUrl(objectUrl);
+    }).catch((cause) => {
+      if (!cancelled) setError(cause?.message || t('msg.mediaMissing'));
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [path, t]);
+
+  const reset = useCallback(() => {
+    setZoom(1);
+    setRotation(0);
+    setPan({ x: 0, y: 0 });
+  }, []);
+  const zoomBy = useCallback((factor) => {
+    setZoom(value => Math.min(8, Math.max(0.25, value * factor)));
+  }, []);
+
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key === 'Escape') { onClose(); return; }
+      if (!isImage) return;
+      if (event.key === '+' || event.key === '=') zoomBy(1.25);
+      else if (event.key === '-') zoomBy(0.8);
+      else if (event.key === '0') reset();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isImage, onClose, zoomBy, reset]);
+
+  const download = useCallback(async () => {
+    try { await api.download(path, name); } catch (cause) { onToast(cause?.message || t('common.error')); }
+  }, [path, name, onToast, t]);
+
+  const closeOnBackdrop = (event) => {
+    if (event.target === event.currentTarget) onClose();
+  };
+
+  return h('div', {
+    className: 'dpwa-overlay', role: 'dialog', 'aria-modal': 'true',
+    'aria-label': name || t(`chat.label.${type}`), onMouseDown: closeOnBackdrop,
+  },
+  h('div', { className: 'dpwa-overlay-head' },
+    h('div', { className: 'dpwa-overlay-title' },
+      h('strong', null, name || t(`chat.label.${type}`)),
+      size ? h('span', { className: 'dpwa-small dpwa-muted' }, fmtBytes(size)) : null),
+    h('div', { className: 'dpwa-overlay-actions' },
+      isImage ? h(React.Fragment, null,
+        h('button', { type: 'button', className: 'dpwa-btn is-small', title: t('media.zoomOut'), onClick: () => zoomBy(0.8) }, '−'),
+        h('span', { className: 'dpwa-overlay-zoom' }, `${Math.round(zoom * 100)}%`),
+        h('button', { type: 'button', className: 'dpwa-btn is-small', title: t('media.zoomIn'), onClick: () => zoomBy(1.25) }, '＋'),
+        h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: reset }, t('media.reset')),
+        h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: () => setRotation(value => (value + 90) % 360) }, t('media.rotate'))) : null,
+      h('button', { type: 'button', className: 'dpwa-btn is-small is-primary', onClick: download }, t('common.download')),
+      h('button', { type: 'button', className: 'dpwa-btn is-small', 'aria-label': t('common.close'), onClick: onClose }, '✕'))),
+  h('div', { className: 'dpwa-overlay-body', onMouseDown: closeOnBackdrop },
+    loading ? h('div', { className: 'dpwa-overlay-status' }, t('common.loading')) : null,
+    error ? h('div', { className: 'dpwa-overlay-status' }, error) : null,
+    url && isImage ? h('img', {
+      className: 'dpwa-overlay-img',
+      src: url,
+      alt: name || t(`chat.label.${type}`),
+      draggable: false,
+      style: {
+        transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom}) rotate(${rotation}deg)`,
+        cursor: zoom > 1 ? 'grab' : 'default',
+      },
+      onWheel: (event) => { event.preventDefault(); zoomBy(event.deltaY < 0 ? 1.15 : 0.87); },
+      onDoubleClick: () => (zoom > 1 ? reset() : setZoom(2)),
+      onPointerDown: (event) => {
+        if (zoom <= 1) return;
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+        dragRef.current = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y };
+      },
+      onPointerMove: (event) => {
+        const drag = dragRef.current;
+        if (!drag) return;
+        setPan({ x: drag.panX + event.clientX - drag.x, y: drag.panY + event.clientY - drag.y });
+      },
+      onPointerUp: () => { dragRef.current = null; },
+      onPointerCancel: () => { dragRef.current = null; },
+    }) : null,
+    url && isVideo ? h('video', { className: 'dpwa-overlay-video', src: url, controls: true, autoPlay: true, playsInline: true }) : null,
+    url && isAudio ? h('div', { className: 'dpwa-overlay-audio' }, h('audio', { src: url, controls: true, autoPlay: true })) : null,
+    url && !isImage && !isVideo && !isAudio ? h('div', { className: 'dpwa-overlay-doc' },
+      h('div', { className: 'dpwa-overlay-doc-icon', 'aria-hidden': true }, '📄'),
+      h('div', { className: 'dpwa-overlay-doc-name' }, name || t(`chat.label.${type}`)),
+      h('div', { className: 'dpwa-small dpwa-muted' }, size ? fmtBytes(size) : '')) : null));
+}
+
+function MessageMedia({ t, accountId, message, onToast, onOpenMedia }) {
   const media = message.media || {};
   const path = `/accounts/${accountId}/messages/${encodeURIComponent(message.chatJid)}/${encodeURIComponent(message.id)}/media`;
   const fallbackName = media.name || `${message.type}${message.id.slice(0, 6)}`;
+  const label = t(`chat.label.${message.type}`) || message.type;
+  const unavailable = media.error === 'media-unavailable';
+  const previewable = ['image', 'sticker', 'video', 'audio'].includes(message.type);
   const isVisual = message.type === 'image' || message.type === 'sticker';
-
-  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
-
-  const open = useCallback(async () => {
-    if (url || loading) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const value = URL.createObjectURL(await api.blob(path));
-      setUrl(value);
-    } catch (cause) {
-      const messageText = cause?.message || t('msg.mediaMissing');
-      setError(messageText);
-      onToast(messageText);
-    } finally {
-      setLoading(false);
-    }
-  }, [url, loading, path, t, onToast]);
+  const { ref, url, loading, error, retry } = useMediaUrl(path, {
+    auto: previewable && !unavailable, available: !unavailable,
+  });
 
   const download = useCallback(async () => {
     try { await api.download(path, fallbackName); } catch (cause) { onToast(cause?.message || t('common.error')); }
   }, [path, fallbackName, onToast, t]);
 
-  const label = t(`chat.label.${message.type}`) || message.type;
-  const previewable = ['image', 'sticker', 'video', 'audio'].includes(message.type);
+  const openViewer = useCallback(() => {
+    if (unavailable) return;
+    onOpenMedia({ accountId, path, type: message.type, name: fallbackName, size: media.size });
+  }, [accountId, path, message.type, fallbackName, media.size, unavailable, onOpenMedia]);
 
-  return h('div', { className: 'dpwa-media-box' },
+  return h('div', { className: 'dpwa-media-box', ref },
     h('div', { className: 'dpwa-media-meta' },
       h('span', null, label),
       media.name ? h('span', null, `· ${media.name}`) : null,
       media.size ? h('span', null, `· ${fmtBytes(media.size)}`) : null,
       message.type === 'audio' && media.ptt ? h('span', null, `· ${t('chat.voiceNote')}`) : null),
+    unavailable ? h('div', { className: 'dpwa-media-unavailable' }, t('media.unavailable')) : null,
+    !unavailable && loading ? h('div', { className: 'dpwa-media-placeholder' }, t('common.loading')) : null,
+    !unavailable && error ? h('div', { className: 'dpwa-media-error' },
+      h('span', null, t('media.previewUnavailable')),
+      h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: retry }, t('media.retry'))) : null,
     url && isVisual ? h('img', {
-      className: cx('dpwa-media-preview', message.type === 'sticker' && 'is-sticker'),
+      className: cx('dpwa-media-preview', 'is-clickable', message.type === 'sticker' && 'is-sticker'),
       src: url,
       alt: media.name || label,
+      role: 'button',
+      tabIndex: 0,
+      onClick: openViewer,
+      onKeyDown: (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openViewer(); } },
     }) : null,
-    url && message.type === 'video' ? h('video', { className: 'dpwa-media-preview', src: url, controls: true }) : null,
+    url && message.type === 'video' ? h('video', {
+      className: 'dpwa-media-preview is-clickable',
+      src: url,
+      muted: true,
+      playsInline: true,
+      preload: 'metadata',
+      role: 'button',
+      tabIndex: 0,
+      onClick: openViewer,
+      onKeyDown: (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openViewer(); } },
+    }) : null,
     url && message.type === 'audio' ? h('audio', { src: url, controls: true }) : null,
-    error ? h('div', { className: 'dpwa-small', style: { color: 'var(--dsw-alias-state-danger-primary, #c53030)' } }, error) : null,
     h('div', { className: 'dpwa-media-actions' },
-      previewable && !url ? h('button', {
-        type: 'button', className: 'dpwa-btn is-small', disabled: loading, onClick: open,
-      }, loading ? t('common.loading') : t('common.open')) : null,
-      h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: download }, t('common.download'))));
+      !unavailable && message.type === 'document' ? h('button', {
+        type: 'button', className: 'dpwa-btn is-small', onClick: openViewer,
+      }, t('common.open')) : null,
+      !unavailable ? h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: download }, t('common.download')) : null));
 }
 
-function MessageItem({ t, accountId, message, isGroup, onReply, onDelete, onToast }) {
+function MessageItem({ t, accountId, message, isGroup, onReply, onDelete, onToast, onOpenMedia }) {
   const hasMedia = Boolean(message.media);
   return h('div', { className: cx('dpwa-msg-row', message.fromMe && 'is-me') },
     (!message.fromMe && isGroup) ? h('div', { className: 'dpwa-msg-sender' }, message.senderName || shortJid(message.senderId)) : null,
@@ -194,7 +389,7 @@ function MessageItem({ t, accountId, message, isGroup, onReply, onDelete, onToas
       message.replyTo ? h('div', { className: 'dpwa-bubble-quote' },
         h('strong', null, t('chat.replyingTo')),
         h('span', null, message.replyTo.text || message.replyTo.id || '')) : null,
-      hasMedia ? h(MessageMedia, { t, accountId, message, onToast }) : null,
+      hasMedia ? h(MessageMedia, { t, accountId, message, onToast, onOpenMedia }) : null,
       message.text ? h('div', { className: 'dpwa-bubble-text' }, message.text) : null,
       !hasMedia && !message.text ? h('div', { className: 'dpwa-bubble-text dpwa-muted' }, `[${message.type}]`) : null,
       h('div', { className: 'dpwa-bubble-meta' },
@@ -205,7 +400,7 @@ function MessageItem({ t, accountId, message, isGroup, onReply, onDelete, onToas
       h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => onDelete(message) }, t('chat.delete'))));
 }
 
-function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast }) {
+function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOpenMedia }) {
   const [chats, setChats] = useState([]);
   const [chatsLoading, setChatsLoading] = useState(false);
   const [query, setQuery] = useState('');
@@ -406,19 +601,21 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast }) {
     }
   }, [account?.botId, selectedJid, loadingOlder, hasMore, messages, onToast, t]);
 
-  const handleFile = useCallback((event) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
+  const readFile = useCallback((file) => {
     if (!file) return;
     if (file.size > 64 * 1024 * 1024) {
       onToast(t('errors.dashboard', { message: '> 64 MB' }));
       return;
     }
+    const type = String(file.type || 'application/octet-stream');
+    const fallbackName = type.startsWith('image/') ? 'pasted-image.png'
+      : type.startsWith('video/') ? 'pasted-video.mp4'
+        : type.startsWith('audio/') ? 'pasted-audio.mp3' : 'pasted-file';
     const reader = new FileReader();
     reader.onload = () => {
       setPendingFile({
-        name: file.name,
-        mime: file.type || 'application/octet-stream',
+        name: file.name || fallbackName,
+        mime: type,
         size: file.size,
         kind: defaultKindForFile(file),
         ptt: false,
@@ -428,6 +625,29 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast }) {
     reader.onerror = () => onToast(t('common.error'));
     reader.readAsDataURL(file);
   }, [onToast, t]);
+
+  const handleFile = useCallback((event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    readFile(file);
+  }, [readFile]);
+
+  const handlePaste = useCallback((event) => {
+    const clipboard = event.clipboardData;
+    if (!clipboard) return;
+    let file = clipboard.files && clipboard.files[0] ? clipboard.files[0] : null;
+    if (!file && clipboard.items) {
+      for (const item of clipboard.items) {
+        if (item.kind === 'file') {
+          file = item.getAsFile();
+          if (file) break;
+        }
+      }
+    }
+    if (!file) return;
+    event.preventDefault();
+    readFile(file);
+  }, [readFile]);
 
   const send = useCallback(async () => {
     if (!account || !selectedJid || sending) return;
@@ -531,6 +751,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast }) {
         onReply: setReplyTo,
         onDelete: deleteMessage,
         onToast,
+        onOpenMedia,
       }));
     }
     return nodes;
@@ -650,6 +871,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast }) {
                 setDraft(event.target.value);
                 notifyTyping(event.target.value.length > 0);
               },
+              onPaste: handlePaste,
               onKeyDown: (event) => {
                 if (event.key === 'Enter' && !event.shiftKey) {
                   event.preventDefault();
@@ -678,7 +900,7 @@ function ContactsTab({ t, account, onOpenChat, onToast }) {
     if (!account) { setItems([]); return; }
     if (!silent) setLoading(true);
     try {
-      const result = await api.request(`/accounts/${account.botId}/contacts?q=${encodeURIComponent(debounced)}&limit=500`);
+      const result = await api.request(`/accounts/${account.botId}/contacts?q=${encodeURIComponent(debounced)}&limit=2000`);
       setItems(result.contacts || []);
     } catch (cause) {
       if (!silent) onToast(cause?.message || t('common.error'));
@@ -718,63 +940,68 @@ function ContactsTab({ t, account, onOpenChat, onToast }) {
         }, t('common.chat'))))));
 }
 
-function MediaCard({ t, accountId, item, onOpenChat, onToast }) {
-  const [url, setUrl] = useState(null);
-  const [loading, setLoading] = useState(false);
+function MediaCard({ t, accountId, item, onOpenChat, onToast, onOpenMedia }) {
   const media = item.media || {};
   const path = `/accounts/${accountId}/messages/${encodeURIComponent(item.chatJid)}/${encodeURIComponent(item.id)}/media`;
   const fallbackName = media.name || `${item.type}${item.id.slice(0, 6)}`;
-  const autoLoad = item.type === 'image' || item.type === 'sticker';
+  const label = t(`chat.label.${item.type}`) || item.type;
+  const unavailable = media.error === 'media-unavailable';
+  const previewable = ['image', 'sticker', 'video', 'audio'].includes(item.type);
+  const isVisual = item.type === 'image' || item.type === 'sticker';
+  const clickable = previewable && !unavailable;
+  const { ref, url, loading, error, retry } = useMediaUrl(path, {
+    auto: clickable, available: !unavailable,
+  });
 
-  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
-
-  const openUrl = useCallback(async () => {
-    if (url || loading) return;
-    setLoading(true);
-    try {
-      setUrl(URL.createObjectURL(await api.blob(path)));
-    } catch (cause) {
-      onToast(cause?.message || t('msg.mediaMissing'));
-    } finally {
-      setLoading(false);
-    }
-  }, [url, loading, path, t, onToast]);
-
-  useEffect(() => {
-    if (autoLoad) void openUrl();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.id, autoLoad]);
+  const openViewer = useCallback(() => {
+    if (!clickable) return;
+    onOpenMedia({ accountId, path, type: item.type, name: fallbackName, size: media.size });
+  }, [accountId, path, item.type, fallbackName, media.size, clickable, onOpenMedia]);
 
   const download = useCallback(async () => {
     try { await api.download(path, fallbackName); } catch (cause) { onToast(cause?.message || t('common.error')); }
   }, [path, fallbackName, onToast, t]);
 
-  const showButtons = !autoLoad && !url;
-
-  return h('article', { className: 'dpwa-media-card' },
-    h('div', { className: 'dpwa-media-thumb' },
-      url && (item.type === 'image' || item.type === 'sticker')
-        ? h('img', { src: url, alt: media.name || item.type })
-        : url && item.type === 'video'
-          ? h('video', { src: url, controls: true })
-          : item.type === 'audio' && url
-            ? h('audio', { src: url, controls: true })
-            : h('span', null, t(`chat.label.${item.type}`) || item.type)),
+  return h('article', { className: 'dpwa-media-card', ref },
+    h('div', {
+      className: cx('dpwa-media-thumb', clickable && 'is-clickable'),
+      role: clickable ? 'button' : undefined,
+      tabIndex: clickable ? 0 : undefined,
+      onClick: clickable ? openViewer : undefined,
+      onKeyDown: clickable ? (event) => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openViewer(); }
+      } : undefined,
+    },
+    unavailable ? h('span', null, t('media.unavailable'))
+      : loading ? h('span', null, t('common.loading'))
+        : error ? h('span', { className: 'dpwa-media-thumb-error' },
+          t('media.previewUnavailable'),
+          h('button', {
+            type: 'button', className: 'dpwa-btn is-small',
+            onClick: (event) => { event.stopPropagation(); retry(); },
+          }, t('media.retry')))
+          : url && isVisual ? h('img', { src: url, alt: media.name || label })
+            : url && item.type === 'video' ? h(React.Fragment, null,
+              h('video', { src: url, muted: true, playsInline: true, preload: 'metadata' }),
+              h('span', { className: 'dpwa-media-play', 'aria-hidden': true }, '▶'))
+            : url && item.type === 'audio' ? h('audio', {
+              src: url, controls: true, onClick: (event) => event.stopPropagation(),
+            })
+              : h('span', null, label)),
     h('div', { className: 'dpwa-media-card-body' },
-      h('div', { className: 'dpwa-media-card-title' }, item.text || media.name || t(`chat.label.${item.type}`)),
+      h('div', { className: 'dpwa-media-card-title' }, item.text || media.name || label),
       h('div', { className: 'dpwa-media-card-sub' },
         `${t('media.from', { chat: item.chatName || shortJid(item.chatJid) })} · ${fmtListTime(item.timestamp)}${media.size ? ` · ${fmtBytes(media.size)}` : ''}`),
       h('div', { className: 'dpwa-media-card-actions' },
-        showButtons ? h('button', { type: 'button', className: 'dpwa-btn is-small', disabled: loading, onClick: openUrl },
-          loading ? t('common.loading') : t('common.open')) : null,
-        h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: download }, t('common.download')),
+        !unavailable && item.type === 'document' ? h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: openViewer }, t('common.open')) : null,
+        !unavailable ? h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: download }, t('common.download')) : null,
         h('button', {
           type: 'button', className: 'dpwa-btn is-small',
           onClick: () => onOpenChat({ jid: item.chatJid, name: item.chatName || shortJid(item.chatJid), kind: item.chatJid.endsWith('@g.us') ? 'group' : 'direct' }),
         }, t('common.chat')))));
 }
 
-function MediaTab({ t, account, onOpenChat, onToast }) {
+function MediaTab({ t, account, onOpenChat, onToast, onOpenMedia }) {
   const [kind, setKind] = useState('all');
   const [result, setResult] = useState({ messages: [], hasMore: false });
   const [loading, setLoading] = useState(false);
@@ -827,7 +1054,7 @@ function MediaTab({ t, account, onOpenChat, onToast }) {
     !loading && result.messages.length === 0 ? h('div', { className: 'dpwa-empty' }, t('media.empty')) : null,
     h('div', { className: 'dpwa-media-grid' },
       result.messages.map(item => h(MediaCard, {
-        key: `${item.chatJid}-${item.id}`, t, accountId: account.botId, item, onOpenChat, onToast,
+        key: `${item.chatJid}-${item.id}`, t, accountId: account.botId, item, onOpenChat, onToast, onOpenMedia,
       }))),
     result.hasMore ? h('div', { style: { marginTop: 14, textAlign: 'center' } },
       h('button', { type: 'button', className: 'dpwa-btn is-small', disabled: loading, onClick: loadMore },
@@ -993,6 +1220,7 @@ export function WhatsappPage({ locale }) {
   const [tab, setTab] = useState('chats');
   const [provisioning, setProvisioning] = useState(null);
   const [openRequest, setOpenRequest] = useState(null);
+  const [viewer, setViewer] = useState(null);
   const [toast, setToast] = useState(null);
   const seqRef = useRef(0);
 
@@ -1130,18 +1358,20 @@ export function WhatsappPage({ locale }) {
   }, [activeAccount]);
 
   const handleOpenRequestHandled = useCallback(() => setOpenRequest(null), []);
+  const openMedia = useCallback((media) => setViewer(media), []);
 
   let content;
   if (!loaded) {
     content = h('div', { className: 'dpwa-empty' }, t('common.loading'));
   } else if (tab === 'chats') {
     content = h(ChatsTab, {
-      t, account: activeAccount, openRequest, onOpenRequestHandled: handleOpenRequestHandled, onToast: showToast,
+      t, account: activeAccount, openRequest, onOpenRequestHandled: handleOpenRequestHandled,
+      onToast: showToast, onOpenMedia: openMedia,
     });
   } else if (tab === 'contacts') {
     content = h(ContactsTab, { t, account: activeAccount, onOpenChat: openChat, onToast: showToast });
   } else if (tab === 'media') {
-    content = h(MediaTab, { t, account: activeAccount, onOpenChat: openChat, onToast: showToast });
+    content = h(MediaTab, { t, account: activeAccount, onOpenChat: openChat, onToast: showToast, onOpenMedia: openMedia });
   } else if (tab === 'accounts') {
     content = h(AccountsTab, {
       t,
@@ -1187,5 +1417,8 @@ export function WhatsappPage({ locale }) {
       h('span', null, t('errors.dashboard', { message: error?.message || String(error) })),
       h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: () => void reloadAccounts(false) }, t('common.retry'))) : null,
     h('div', { className: 'dpwa-content' }, content),
+    viewer ? h(MediaOverlay, {
+      t, media: viewer, onClose: () => setViewer(null), onToast: showToast,
+    }) : null,
     toast ? h('div', { className: 'dpwa-toast', role: 'status' }, toast.message) : null);
 }
