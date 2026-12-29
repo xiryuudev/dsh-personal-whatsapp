@@ -162,7 +162,7 @@ export function migrateLegacyData({
       const jid = group.platform_group_id;
       if (!jid) continue;
       const name = group.name || '';
-      if (name) store.upsertGroup(bot.botId, jid, { subject: name });
+      store.upsertGroup(bot.botId, jid, { subject: name });
       store.ensureChat(bot.botId, jid, 'group', name);
       const rows = db.prepare(`
         SELECT m.*,
