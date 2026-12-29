@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 
-import { downloadMediaMessage, jidNormalizedUser } from '@whiskeysockets/baileys';
+import { downloadMediaMessage, jidNormalizedUser, normalizeMessageContent, proto } from '@whiskeysockets/baileys';
 
 import { createWhatsappWebSession } from '../../src/channels/whatsapp/whatsapp-web-session.mjs';
 import { deriveWhatsappBotId, maskWhatsappAccount } from '../../src/channels/whatsapp/config-store.mjs';
@@ -52,6 +52,67 @@ function safeFileName(value, fallback = 'document') {
 function hardenDir(path) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   try { chmodSync(path, 0o700); } catch { /* ignore */ }
+}
+
+function decodeBytes(value) {
+  if (Buffer.isBuffer(value)) return value;
+  if (value instanceof Uint8Array) return Buffer.from(value);
+  if (typeof value === 'string' && value) return Buffer.from(value, 'base64');
+  if (value && typeof value === 'object' && Array.isArray(value.data)) return Buffer.from(value.data);
+  return null;
+}
+
+function nonAdJid(jid) {
+  return typeof jid === 'string' ? jid.replace(/:\d+(?=@)/, '') : '';
+}
+
+function rawTimestampMs(value, fallback = Date.now()) {
+  if (value === null || value === undefined) return fallback;
+  let seconds = value;
+  if (typeof seconds === 'object' && typeof seconds.valueOf === 'function') seconds = Number(seconds.valueOf());
+  else if (typeof seconds === 'string') seconds = Number(seconds);
+  if (!Number.isFinite(seconds) || seconds <= 0) return fallback;
+  return seconds > 1e12 ? Math.round(seconds) : Math.round(seconds * 1000);
+}
+
+function messageSecretFromRaw(rawText) {
+  if (!rawText) return null;
+  let raw;
+  try { raw = JSON.parse(rawText); } catch { return null; }
+  let content = raw?.message;
+  const wrappers = [
+    'ephemeralMessage', 'viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension',
+    'documentWithCaptionMessage', 'editedMessage', 'associatedChildMessage',
+  ];
+  for (let depth = 0; depth < 5 && content && typeof content === 'object'; depth += 1) {
+    const wrapper = wrappers.find(key => content[key]?.message);
+    if (!wrapper) break;
+    content = content[wrapper].message;
+  }
+  const secret = content?.messageContextInfo?.messageSecret ?? raw?.message?.messageContextInfo?.messageSecret;
+  const bytes = decodeBytes(secret);
+  return bytes && bytes.length === 32 ? bytes : null;
+}
+
+function protoMessageText(message) {
+  if (!message || typeof message !== 'object') return '';
+  return message.conversation
+    ?? message.extendedTextMessage?.text
+    ?? message.imageMessage?.caption
+    ?? message.videoMessage?.caption
+    ?? message.documentMessage?.caption
+    ?? '';
+}
+
+function protoMessageType(message) {
+  if (!message || typeof message !== 'object') return null;
+  if (message.imageMessage) return 'image';
+  if (message.videoMessage) return 'video';
+  if (message.audioMessage) return 'audio';
+  if (message.documentMessage) return 'document';
+  if (message.stickerMessage) return 'sticker';
+  if (typeof message.conversation === 'string' || message.extendedTextMessage) return 'text';
+  return null;
 }
 
 function pickRealName(name, notify) {
@@ -343,6 +404,7 @@ export class WhatsappManager {
     guard('contacts.upsert', contacts => this.#ingestContacts(botId, contacts));
     guard('contacts.update', contacts => this.#ingestContacts(botId, contacts));
     guard('lid-mapping.update', pair => this.#ingestLidPair(botId, pair?.lid, pair?.pn));
+    guard('messages.update', updates => this.#handleMessageUpdates(botId, rt, updates));
     guard('chats.upsert', chats => this.#upsertChats(botId, chats));
     guard('chats.update', chats => this.#updateChats(botId, chats));
     guard('messaging-history.set', payload => this.#handleHistorySet(botId, rt, payload));
@@ -472,6 +534,7 @@ export class WhatsappManager {
     let inserted = 0;
     for (const raw of messages) {
       try {
+        if (this.#handleSecretEdit(botId, rt, raw)) continue;
         const normalized = this.#canonicalizeMessage(botId, normalizeMessage(raw, { botId, accountJid }));
         if (!normalized) continue;
         const fresh = this.#store.recordMessage({ ...normalized, isRead: true, imported: true });
@@ -529,6 +592,7 @@ export class WhatsappManager {
       }
     }
     this.#store.backfillChatNames(botId);
+    this.#processStoredSecretEdits(botId, rt);
     const sock = session.socket;
     if (typeof sock?.groupFetchAllParticipating === 'function') {
       void Promise.resolve(sock.groupFetchAllParticipating()).then((all) => {
@@ -612,6 +676,153 @@ export class WhatsappManager {
     return msg;
   }
 
+  #handleSecretEdit(botId, rt, raw) {
+    let content = null;
+    try { content = normalizeMessageContent(raw?.message ?? undefined); } catch { content = raw?.message ?? null; }
+    const secretMessage = content?.secretEncryptedMessage ?? raw?.message?.secretEncryptedMessage;
+    if (!secretMessage) return false;
+    if (Number(secretMessage.secretEncType) !== 2) return true;
+    const targetKey = secretMessage.targetMessageKey ?? {};
+    const targetId = typeof targetKey.id === 'string' ? targetKey.id : '';
+    const chatJid = this.#store.canonicalChatJid(botId, targetKey.remoteJid || raw?.key?.remoteJid || '');
+    if (!targetId || !chatJid) return true;
+    const row = this.#store.getMessageRow(botId, chatJid, targetId);
+    if (!row) return true;
+    const baseSecret = messageSecretFromRaw(row.raw);
+    const iv = decodeBytes(secretMessage.encIv);
+    const payload = decodeBytes(secretMessage.encPayload);
+    if (!baseSecret || !iv || !payload || payload.length <= 16) {
+      this.#logger.warn?.(`[personal-whatsapp] cannot decrypt edit for ${targetId}: missing secret or payload`);
+      return true;
+    }
+    const ownJids = new Set();
+    const addOwn = (value) => { const clean = nonAdJid(value); if (clean) ownJids.add(clean); };
+    addOwn(rt.identity?.accountJid);
+    const socketUser = rt.session?.socket?.user;
+    for (const value of [socketUser?.id, socketUser?.lid, socketUser?.phoneNumber, raw?.key?.remoteJidAlt, raw?.key?.participantAlt]) addOwn(value);
+    const modCandidates = new Set();
+    if (raw?.key?.fromMe) {
+      const part = nonAdJid(raw?.key?.participant);
+      if (part) modCandidates.add(part);
+      for (const value of ownJids) modCandidates.add(value);
+    } else {
+      const sender = nonAdJid(raw?.key?.participant || raw?.key?.remoteJid);
+      if (sender) modCandidates.add(sender);
+      const alt = nonAdJid(raw?.key?.participantAlt || raw?.key?.remoteJidAlt);
+      if (alt) modCandidates.add(alt);
+    }
+    const origCandidates = new Set();
+    if (targetKey.fromMe === true) {
+      for (const value of modCandidates) origCandidates.add(value);
+    } else {
+      for (const value of [targetKey.remoteJid, targetKey.participant, row.sender_id]) {
+        const clean = nonAdJid(value);
+        if (clean) origCandidates.add(clean);
+      }
+      try {
+        const targetRaw = JSON.parse(row.raw || '{}');
+        for (const value of [targetRaw?.key?.participant, targetRaw?.key?.remoteJid, targetRaw?.key?.participantAlt, targetRaw?.key?.remoteJidAlt]) {
+          const clean = nonAdJid(value);
+          if (clean) origCandidates.add(clean);
+        }
+      } catch { /* ignore */ }
+    }
+    const ciphertext = payload.subarray(0, payload.length - 16);
+    const authTag = payload.subarray(payload.length - 16);
+    let plaintext = null;
+    outer: for (const orig of origCandidates) {
+      for (const mod of modCandidates) {
+        const info = Buffer.concat([
+          Buffer.from(targetId), Buffer.from(orig), Buffer.from(mod), Buffer.from('Message Edit'),
+        ]);
+        try {
+          const key = Buffer.from(hkdfSync('sha256', baseSecret, Buffer.alloc(0), info, 32));
+          const decipher = createDecipheriv('aes-256-gcm', key, iv);
+          decipher.setAuthTag(authTag);
+          plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+          break outer;
+        } catch { /* try next sender combination */ }
+      }
+    }
+    if (!plaintext) {
+      this.#logger.warn?.(`[personal-whatsapp] failed to decrypt edit for ${targetId}`);
+      return true;
+    }
+    let decoded = null;
+    try { decoded = proto.Message.decode(plaintext); } catch {
+      this.#logger.warn?.(`[personal-whatsapp] failed to decode edit for ${targetId}`);
+      return true;
+    }
+    // WhatsApp wraps the new content in protocolMessage.editedMessage (older
+    // clients send editedMessage directly); unwrap to the real message content.
+    const inner = decoded?.protocolMessage?.editedMessage
+      ?? decoded?.editedMessage?.message
+      ?? decoded;
+    const editedAt = rawTimestampMs(raw?.messageTimestamp);
+    const fakeRaw = {
+      key: { remoteJid: row.chat_jid, fromMe: row.from_me === 1, id: row.id },
+      message: inner,
+      messageTimestamp: Math.floor(editedAt / 1000),
+      ...(raw?.pushName ? { pushName: raw.pushName } : {}),
+    };
+    const normalized = this.#canonicalizeMessage(botId, normalizeMessage(fakeRaw, {
+      botId, accountJid: rt.identity?.accountJid ?? '',
+    }));
+    const text = normalized ? normalized.text : protoMessageText(inner);
+    const type = (normalized && normalized.type && normalized.type !== 'other' ? normalized.type : null)
+      ?? protoMessageType(inner);
+    this.#store.applyEdit(botId, row.chat_jid, row.id, { text, type, editedAt });
+    return true;
+  }
+
+  #processStoredSecretEdits(botId, rt) {
+    let rows = [];
+    try { rows = this.#store.listSecretEditRows(botId); } catch { return; }
+    let processed = 0;
+    for (const row of rows) {
+      try {
+        const raw = JSON.parse(row.raw || '{}');
+        this.#handleSecretEdit(botId, rt, raw);
+        this.#store.deleteMessageRow(botId, row.chat_jid, row.id);
+        processed += 1;
+      } catch (error) {
+        this.#logger.warn?.(`[personal-whatsapp] stored secret edit cleanup failed: ${error?.message ?? error}`);
+      }
+    }
+    if (processed > 0) this.#logger.info?.(`[personal-whatsapp] processed ${processed} stored secret edit messages for ${botId}`);
+  }
+
+  #handleMessageUpdates(botId, rt, updates) {
+    for (const update of Array.isArray(updates) ? updates : []) {
+      const key = update?.key;
+      const message = update?.update?.message;
+      if (!key?.id || !message) continue;
+      let content = null;
+      try { content = normalizeMessageContent(message); } catch { content = message; }
+      const edited = message?.editedMessage?.message
+        ?? message?.protocolMessage?.editedMessage
+        ?? content?.editedMessage?.message
+        ?? content?.protocolMessage?.editedMessage;
+      if (!edited) continue;
+      const chatJid = this.#store.canonicalChatJid(botId, key.remoteJid || '');
+      const row = this.#store.getMessageRow(botId, chatJid, key.id);
+      if (!row) continue;
+      const editedAt = rawTimestampMs(update?.update?.messageTimestamp ?? update?.messageTimestamp);
+      const fakeRaw = {
+        key: { remoteJid: row.chat_jid, fromMe: row.from_me === 1, id: row.id },
+        message: { editedMessage: { message: edited } },
+        messageTimestamp: Math.floor(editedAt / 1000),
+      };
+      const normalized = this.#canonicalizeMessage(botId, normalizeMessage(fakeRaw, {
+        botId, accountJid: rt.identity?.accountJid ?? '',
+      }));
+      const text = normalized ? normalized.text : protoMessageText(edited);
+      const type = (normalized && normalized.type && normalized.type !== 'other' ? normalized.type : null)
+        ?? protoMessageType(edited);
+      this.#store.applyEdit(botId, row.chat_jid, row.id, { text, type, editedAt });
+    }
+  }
+
   #handleIncoming(botId, rt, raw) {
     const bot = this.#configStore.get(botId);
     const accountJid = rt.identity?.accountJid ?? bot?.accountJid ?? '';
@@ -620,6 +831,7 @@ export class WhatsappManager {
       this.#ingestLidPair(botId, key.remoteJid, key.remoteJidAlt);
       this.#ingestLidPair(botId, key.participant, key.participantAlt);
     }
+    if (this.#handleSecretEdit(botId, rt, raw)) return;
     const msg = this.#canonicalizeMessage(botId, normalizeMessage(raw, { botId, accountJid }));
     if (!msg) return;
     const group = msg.chatKind === 'group';
@@ -654,6 +866,45 @@ export class WhatsappManager {
     } catch {
       // best effort
     }
+  }
+
+  async editMessage(botId, chatJid, messageId, text) {
+    if (typeof text !== 'string' || !text.trim()) throw badRequest('Teks pesan tidak boleh kosong', 'empty-text');
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    if (!MESSAGE_ID_PATTERN.test(messageId)) throw badRequest('messageId tidak valid');
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    chatJid = this.#store.canonicalChatJid(botId, chatJid);
+    const row = this.#store.getMessageRow(botId, chatJid, messageId);
+    if (!row || row.deleted === 1) throw notFound('Pesan tidak ditemukan', 'unknown-message');
+    if (row.from_me !== 1) throw badRequest('Hanya pesan terkirim sendiri yang bisa diedit', 'not-own-message');
+    if (row.type !== 'text') throw badRequest('Hanya pesan teks yang bisa diedit', 'not-editable');
+    const { rt, sock } = this.#requireConnected(botId);
+    const raw = parseRawMessage(row.raw);
+    const key = raw?.key ? { ...raw.key } : { remoteJid: row.chat_jid, fromMe: true, id: row.id };
+    key.fromMe = true;
+    key.id = row.id;
+    if (!key.remoteJid) key.remoteJid = row.chat_jid;
+    try {
+      const pending = sock.sendMessage(key.remoteJid, { text, edit: key }, {});
+      await withTimeout(pending, SEND_TIMEOUT_MS, 'Edit pesan timeout');
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw upstream('Gagal mengedit pesan di WhatsApp', 'edit-failed');
+    }
+    const edited = this.#store.applyEdit(botId, row.chat_jid, row.id, {
+      text, type: 'text', editedAt: Date.now(),
+    });
+    return { message: edited, ...(edited ? {} : {}) };
+  }
+
+  messageEdits(botId, chatJid, messageId) {
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    if (!MESSAGE_ID_PATTERN.test(messageId)) throw badRequest('messageId tidak valid');
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    chatJid = this.#store.canonicalChatJid(botId, chatJid);
+    const message = this.#store.getMessage(botId, chatJid, messageId);
+    if (!message) throw notFound('Pesan tidak ditemukan', 'unknown-message');
+    return { message, edits: this.#store.listEdits(botId, chatJid, messageId) };
   }
 
   async refreshContacts(botId) {

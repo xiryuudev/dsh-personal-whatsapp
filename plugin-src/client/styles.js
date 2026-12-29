@@ -236,6 +236,18 @@ const CSS = String.raw`
 .dpwa-overlay-doc-icon { font-size: 44px; }
 .dpwa-overlay-doc-name { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 
+
+.dpwa-edit-box { display: flex; flex-direction: column; gap: 6px; min-width: 220px; }
+.dpwa-edit-textarea { width: 100%; min-height: 60px; max-height: 200px; resize: vertical; font: inherit; font-size: 13px; line-height: 1.4; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2, #d9dce1); background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #1f2329); }
+.dpwa-edit-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.dpwa-edited-mark { color: var(--dsw-alias-label-tertiary, #8f959e); font-style: italic; }
+.dpwa-edit-history { margin-top: 4px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l2, #e5e7eb); border-radius: 8px; background: var(--dsw-alias-bg-layer-1, #fff); display: flex; flex-direction: column; gap: 6px; max-width: 100%; }
+.dpwa-edit-history-title { font-size: 12px; font-weight: 650; color: var(--dsw-alias-label-secondary, #646a73); }
+.dpwa-edit-version { border-left: 3px solid var(--dsw-alias-border-l2, #d9dce1); padding-left: 8px; display: flex; flex-direction: column; gap: 2px; }
+.dpwa-edit-version-meta { font-size: 11px; color: var(--dsw-alias-label-tertiary, #8f959e); }
+.dpwa-edit-version-text { font-size: 12px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dpwa-edit-current { border-left: 3px solid #25d366; padding-left: 8px; }
+
 @media (max-width: 860px) {
   .dpwa-chats { grid-template-columns: 1fr; }
   .dpwa-chatlist { border-right: 0; }

@@ -156,6 +156,7 @@ function replyContext(content) {
 
 function typeForContent(content) {
   if (!content || typeof content !== 'object') return 'other';
+  if (content.secretEncryptedMessage) return null;
   const keys = contentKeys(content);
   const meaningful = keys.filter((key) => !IGNORED_CONTENT_KEYS.has(key));
   if (meaningful.length === 0) return null;

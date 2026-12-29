@@ -81,6 +81,17 @@ CREATE TABLE IF NOT EXISTS contacts (
   updated_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (bot_id, jid)
 );
+CREATE TABLE IF NOT EXISTS message_edits (
+  bot_id TEXT NOT NULL,
+  chat_jid TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  text TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL DEFAULT 'text',
+  edited_at INTEGER NOT NULL,
+  raw TEXT,
+  PRIMARY KEY (bot_id, chat_jid, message_id, version)
+);
 CREATE TABLE IF NOT EXISTS lid_map (
   bot_id TEXT NOT NULL,
   lid_jid TEXT NOT NULL,
@@ -155,6 +166,8 @@ export function messageFromRow(row) {
     imported: row.imported === 1,
     isRead: row.is_read === 1,
     deleted: row.deleted === 1,
+    editedAt: row.edited_at ? Number(row.edited_at) : null,
+    editCount: Number(row.edit_count) || 0,
   };
 }
 
@@ -213,6 +226,13 @@ export class Store {
     this.#db.exec('PRAGMA journal_mode = WAL');
     this.#db.exec('PRAGMA busy_timeout = 5000');
     this.#db.exec(SCHEMA);
+    this.#migrateColumns();
+  }
+
+  #migrateColumns() {
+    const columns = new Set(this.#db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
+    if (!columns.has('edited_at')) this.#db.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER');
+    if (!columns.has('edit_count')) this.#db.exec('ALTER TABLE messages ADD COLUMN edit_count INTEGER NOT NULL DEFAULT 0');
   }
 
   close() {
@@ -660,6 +680,49 @@ export class Store {
     if (Number(result.changes) === 0) return false;
     this.recomputeChat(botId, chatJid);
     return true;
+  }
+
+  applyEdit(botId, chatJid, messageId, { text, type = null, editedAt = Date.now() } = {}) {
+    const row = this.getMessageRow(botId, chatJid, messageId);
+    if (!row) return null;
+    const editCount = Number(row.edit_count) || 0;
+    const version = editCount + 1;
+    this.#db.prepare(`
+      INSERT OR REPLACE INTO message_edits (bot_id, chat_jid, message_id, version, text, type, edited_at, raw)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(botId, chatJid, messageId, version, row.text ?? '', row.type ?? 'text', editedAt, row.raw ?? null);
+    this.#db.prepare(`
+      UPDATE messages SET text = ?, type = COALESCE(?, type), edited_at = ?, edit_count = ?
+      WHERE bot_id = ? AND chat_jid = ? AND id = ?
+    `).run(String(text ?? ''), type, editedAt, version, botId, chatJid, messageId);
+    this.recomputeChat(botId, chatJid);
+    return this.getMessage(botId, chatJid, messageId);
+  }
+
+  listEdits(botId, chatJid, messageId) {
+    return this.#db.prepare(`
+      SELECT version, text, type, edited_at FROM message_edits
+      WHERE bot_id = ? AND chat_jid = ? AND message_id = ? ORDER BY version ASC
+    `).all(botId, chatJid, messageId).map(row => ({
+      version: Number(row.version),
+      text: row.text ?? '',
+      type: row.type ?? 'text',
+      editedAt: Number(row.edited_at),
+    }));
+  }
+
+  deleteMessageRow(botId, chatJid, id) {
+    const result = this.#db.prepare('DELETE FROM messages WHERE bot_id = ? AND chat_jid = ? AND id = ?')
+      .run(botId, chatJid, id);
+    if (Number(result.changes) > 0) this.recomputeChat(botId, chatJid);
+    return Number(result.changes) > 0;
+  }
+
+  listSecretEditRows(botId) {
+    return this.#db.prepare(`
+      SELECT id, chat_jid, raw FROM messages
+      WHERE bot_id = ? AND raw LIKE '%secretEncryptedMessage%'
+    `).all(botId);
   }
 
   updateMedia(botId, chatJid, id, { path = null, size = null, error = null, downloaded = false }) {

@@ -223,6 +223,17 @@ export function createV1Handler({ service, settings, logger = console }) {
           jsonResponse(res, 200, await service.deleteMessage(botId, chatJid, seg[5]));
           return;
         }
+        if (seg[4] === 'messages' && seg.length === 7 && seg[6] === 'edit') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const payload = await readJson(req);
+          jsonResponse(res, 200, await service.editMessage(botId, chatJid, seg[5], payload));
+          return;
+        }
+        if (seg[4] === 'messages' && seg.length === 7 && seg[6] === 'edits') {
+          if (method !== 'GET') return methodNotAllowed(res, 'GET');
+          jsonResponse(res, 200, await service.messageEdits(botId, chatJid, seg[5]));
+          return;
+        }
         if (seg[4] === 'media' && seg.length === 5) {
           if (method !== 'POST') return methodNotAllowed(res, 'POST');
           const payload = await readJson(req, MAX_MEDIA_BODY_BYTES);

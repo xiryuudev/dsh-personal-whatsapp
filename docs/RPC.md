@@ -57,6 +57,8 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | GET | `/accounts/:botId/chats?q=&limit=200` | Cari nama/JID/isi pesan |
 | GET | `/accounts/:botId/chats/:jid/messages?limit=50&before=<ms>` | Riwayat (tanpa mark-read) |
 | POST | `/accounts/:botId/chats/:jid/messages` | `{ "text": "...", "replyTo": "<messageId>", "format": "plain\|markdown" }` |
+| POST | `/accounts/:botId/chats/:jid/messages/:messageId/edit` | `{ "text": "..." }` — edit pesan teks milik sendiri; menyimpan versi lama + waktu edit |
+| GET | `/accounts/:botId/chats/:jid/messages/:messageId/edits` | Riwayat versi sebelum edit (`edits[]`) + metadata `editedAt`/`editCount` di `message` |
 | POST | `/accounts/:botId/chats/:jid/read` | `{ "messageIds": ["..."] }` atau `{}` = semua pesan belum dibaca di chat |
 | POST | `/accounts/:botId/chats/:jid/typing` | `{ "state": "composing" }` / `paused` |
 | DELETE | `/accounts/:botId/chats/:chatJid/messages/:messageId` | Hapus **untuk saya** (lokal, tidak revoke di WA) |
@@ -159,9 +161,17 @@ Pesan (`message`):
   "replyTo": { "id": "...", "senderId": "...", "senderName": null, "text": "..." },
   "imported": false,
   "isRead": true,
-  "deleted": false
+  "deleted": false,
+  "editedAt": 1798539307000,
+  "editCount": 1
 }
 ```
+
+`edits[]` berisi `{ version, text, type, editedAt }` untuk setiap versi lama;
+`editedAt` pada versi lama adalah waktu versi itu diganti. Edit masuk dari
+perangkat lain (secretEncryptedMessage `MESSAGE_EDIT` maupun protocol edit)
+didekripsi dan diterapkan otomatis; edit push tidak disimpan sebagai pesan
+`[other]`.
 
 Chat (`chat`): `{ botId, jid, kind, name, unreadCount, lastMessageId,
 lastMessagePreview, lastMessageAt, pinned, archived, updatedAt, hasMessages }`.

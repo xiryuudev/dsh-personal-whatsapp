@@ -198,6 +198,25 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       });
     },
 
+    async editMessage(botId, chatJid, messageId, payload) {
+      requireAccount(botId);
+      requireChatJid(chatJid);
+      if (typeof messageId !== 'string' || !MESSAGE_ID_PATTERN.test(messageId)) {
+        throw badRequest('messageId tidak valid');
+      }
+      if (!isRecord(payload)) throw badRequest('Body harus berupa objek JSON');
+      return manager.editMessage(botId, chatJid, messageId, payload.text);
+    },
+
+    async messageEdits(botId, chatJid, messageId) {
+      requireAccount(botId);
+      requireChatJid(chatJid);
+      if (typeof messageId !== 'string' || !MESSAGE_ID_PATTERN.test(messageId)) {
+        throw badRequest('messageId tidak valid');
+      }
+      return manager.messageEdits(botId, chatJid, messageId);
+    },
+
     async markRead(botId, chatJid, payload = {}) {
       requireAccount(botId);
       requireChatJid(chatJid);
@@ -354,6 +373,8 @@ export function createService({ manager, store, settings, dataDir, version = '0.
           'GET /accounts/:botId/chats?q=&limit=',
           'GET /accounts/:botId/chats/:jid/messages?limit=&before=',
           'POST /accounts/:botId/chats/:jid/messages {text,replyTo?,format?}',
+          'POST /accounts/:botId/chats/:jid/messages/:messageId/edit {text}',
+          'GET /accounts/:botId/chats/:jid/messages/:messageId/edits',
           'POST /accounts/:botId/chats/:jid/media {kind,data,mimetype?,fileName?,caption?,replyTo?,ptt?}',
           'POST /accounts/:botId/chats/:jid/read {messageIds?}',
           'POST /accounts/:botId/chats/:jid/typing {state}',

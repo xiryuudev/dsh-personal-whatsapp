@@ -27,6 +27,10 @@ eksternal maupun agent AI.
   (lazy, hanya yang terlihat di layar); klik media membuka overlay dengan
   zoom/rotate (gambar), kontrol video/audio, dan tombol Download.
 - **Paste media** — tempel (Ctrl+V) gambar/berkas langsung di composer chat.
+- **Edit pesan** — pesan teks milik sendiri bisa diedit inline (tombol Edit);
+  edit dari HP/perangkat lain (secretEncryptedMessage `MESSAGE_EDIT`) didekripsi
+  dan tampil realtime; setiap versi lama disimpan, tombol **Riwayat edit**
+  menampilkan versi sebelumnya beserta waktu editnya.
 - **Nama kontak LID** — pemetaan LID↔PN dari auth, history sync, dan pesan
   dipakai untuk mengambil nama kontak; nama samaran nomor (`+62•••`) tidak
   menimpa nama asli. Perubahan kontak di HP (tambah/edit nama) masuk lewat

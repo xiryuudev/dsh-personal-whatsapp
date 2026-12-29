@@ -381,8 +381,14 @@ function MessageMedia({ t, accountId, message, onToast, onOpenMedia }) {
       !unavailable ? h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: download }, t('common.download')) : null));
 }
 
-function MessageItem({ t, accountId, message, isGroup, onReply, onDelete, onToast, onOpenMedia }) {
+function MessageItem({
+  t, accountId, message, isGroup, onReply, onDelete, onToast, onOpenMedia,
+  editing, editDraft, onEditDraftChange, onSaveEdit, onCancelEdit, savingEdit,
+  onStartEdit, onToggleHistory, historyOpen, history, historyLoading,
+}) {
   const hasMedia = Boolean(message.media);
+  const editable = message.fromMe && message.type === 'text' && !message.deleted;
+  const edited = Boolean(message.editedAt) || (message.editCount || 0) > 0;
   return h('div', { className: cx('dpwa-msg-row', message.fromMe && 'is-me') },
     (!message.fromMe && isGroup) ? h('div', { className: 'dpwa-msg-sender' }, message.senderName || shortJid(message.senderId)) : null,
     h('div', { className: 'dpwa-bubble' },
@@ -390,14 +396,45 @@ function MessageItem({ t, accountId, message, isGroup, onReply, onDelete, onToas
         h('strong', null, t('chat.replyingTo')),
         h('span', null, message.replyTo.text || message.replyTo.id || '')) : null,
       hasMedia ? h(MessageMedia, { t, accountId, message, onToast, onOpenMedia }) : null,
-      message.text ? h('div', { className: 'dpwa-bubble-text' }, message.text) : null,
-      !hasMedia && !message.text ? h('div', { className: 'dpwa-bubble-text dpwa-muted' }, `[${message.type}]`) : null,
+      editing ? h('div', { className: 'dpwa-edit-box' },
+        h('textarea', {
+          className: 'dpwa-edit-textarea',
+          value: editDraft,
+          autoFocus: true,
+          rows: 2,
+          'aria-label': t('chat.edit'),
+          onChange: event => onEditDraftChange(event.target.value),
+          onKeyDown: (event) => {
+            if (event.key === 'Escape') { event.preventDefault(); onCancelEdit(); }
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); onSaveEdit(); }
+          },
+        }),
+        h('div', { className: 'dpwa-edit-actions' },
+          h('button', { type: 'button', className: 'dpwa-btn is-small is-primary', disabled: savingEdit, onClick: onSaveEdit },
+            savingEdit ? t('common.loading') : t('chat.save')),
+          h('button', { type: 'button', className: 'dpwa-btn is-small', disabled: savingEdit, onClick: onCancelEdit }, t('common.cancel'))))
+        : (message.text ? h('div', { className: 'dpwa-bubble-text' }, message.text) : null),
+      (!editing && !hasMedia && !message.text) ? h('div', { className: 'dpwa-bubble-text dpwa-muted' }, `[${message.type}]`) : null,
       h('div', { className: 'dpwa-bubble-meta' },
+        edited ? h('span', { className: 'dpwa-edited-mark', title: message.editedAt ? fmtListTime(message.editedAt) : '' },
+          `${t('chat.edited')}${message.editedAt ? ` ${fmtListTime(message.editedAt)}` : ''}`) : null,
         h('span', null, fmtTime(message.timestamp)),
         message.fromMe ? h('span', null, message.isRead ? '✓✓' : '✓') : null)),
-    h('div', { className: 'dpwa-bubble-actions' },
+    !editing ? h('div', { className: 'dpwa-bubble-actions' },
       h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => onReply(message) }, t('chat.reply')),
-      h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => onDelete(message) }, t('chat.delete'))));
+      h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => onDelete(message) }, t('chat.delete')),
+      editable ? h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => onStartEdit(message) }, t('chat.edit')) : null,
+      edited ? h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => onToggleHistory(message) }, t('chat.editHistory')) : null) : null,
+    historyOpen ? h('div', { className: 'dpwa-edit-history' },
+      h('div', { className: 'dpwa-edit-history-title' }, t('chat.editHistory')),
+      historyLoading ? h('div', { className: 'dpwa-small dpwa-muted' }, t('common.loading')) : null,
+      !historyLoading && (!history || history.length === 0)
+        ? h('div', { className: 'dpwa-small dpwa-muted' }, t('chat.noEditHistory')) : null,
+      (history || []).map(entry => h('div', { key: entry.version, className: 'dpwa-edit-version' },
+        h('div', { className: 'dpwa-edit-version-meta' }, `${t('chat.beforeEdit')} #${entry.version} · ${fmtListTime(entry.editedAt)}`),
+        h('div', { className: 'dpwa-edit-version-text' }, entry.text || `[${entry.type}]`))),
+      message.editedAt ? h('div', { className: 'dpwa-edit-version-meta dpwa-edit-current' },
+        `${t('chat.currentVersion')} · ${fmtListTime(message.editedAt)}`) : null) : null);
 }
 
 function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOpenMedia }) {
@@ -416,6 +453,12 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const [replyTo, setReplyTo] = useState(null);
   const [pendingFile, setPendingFile] = useState(null);
   const [sending, setSending] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [historyOpenId, setHistoryOpenId] = useState(null);
+  const [historyMap, setHistoryMap] = useState({});
+  const [historyLoadingId, setHistoryLoadingId] = useState(null);
   const listRef = useRef(null);
   const fileInputRef = useRef(null);
   const nearBottomRef = useRef(true);
@@ -457,6 +500,10 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     setDraft('');
     setReplyTo(null);
     setPendingFile(null);
+    setEditingId(null);
+    setEditDraft('');
+    setHistoryOpenId(null);
+    setHistoryMap({});
     setChats([]);
   }, [account?.botId]);
 
@@ -472,6 +519,9 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     setDraft('');
     setReplyTo(null);
     setPendingFile(null);
+    setEditingId(null);
+    setEditDraft('');
+    setHistoryOpenId(null);
     try {
       await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(chat.jid)}/read`, { method: 'POST', body: {} });
     } catch {
@@ -705,6 +755,66 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     }
   }, [account?.botId, selectedJid, replyTo?.id, loadChats, onToast, t]);
 
+  const startEdit = useCallback((message) => {
+    setEditingId(message.id);
+    setEditDraft(message.text || '');
+    setHistoryOpenId(null);
+  }, []);
+
+  const cancelEdit = useCallback(() => {
+    setEditingId(null);
+    setEditDraft('');
+  }, []);
+
+  const saveEdit = useCallback(async (message) => {
+    if (!account || !selectedJid || savingEdit) return;
+    const text = editDraft.trim();
+    if (!text) {
+      onToast(t('chat.editEmpty'));
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      const result = await api.request(
+        `/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages/${encodeURIComponent(message.id)}/edit`,
+        { method: 'POST', body: { text: editDraft } },
+      );
+      if (result?.message) {
+        setMessages(previous => previous.map(item => (item.id === result.message.id ? result.message : item)));
+      }
+      setEditingId(null);
+      setEditDraft('');
+      onToast(t('chat.editSaved'));
+      void loadChats(true);
+      void loadLatest(true);
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    } finally {
+      setSavingEdit(false);
+    }
+  }, [account?.botId, selectedJid, savingEdit, editDraft, onToast, t, loadChats, loadLatest]);
+
+  const toggleHistory = useCallback(async (message) => {
+    if (!account || !selectedJid) return;
+    if (historyOpenId === message.id) {
+      setHistoryOpenId(null);
+      return;
+    }
+    setHistoryOpenId(message.id);
+    if (historyMap[message.id]) return;
+    setHistoryLoadingId(message.id);
+    try {
+      const result = await api.request(
+        `/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages/${encodeURIComponent(message.id)}/edits`,
+      );
+      setHistoryMap(previous => ({ ...previous, [message.id]: result.edits || [] }));
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    } finally {
+      setHistoryLoadingId(null);
+    }
+  }, [account?.botId, selectedJid, historyOpenId, historyMap, onToast, t]);
+
   const markReadNow = useCallback(async () => {
     if (!account || !selectedJid) return;
     try {
@@ -752,6 +862,17 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         onDelete: deleteMessage,
         onToast,
         onOpenMedia,
+        editing: editingId === message.id,
+        editDraft,
+        onEditDraftChange: setEditDraft,
+        onSaveEdit: () => void saveEdit(message),
+        onCancelEdit: cancelEdit,
+        savingEdit,
+        onStartEdit: startEdit,
+        onToggleHistory: (target) => void toggleHistory(target),
+        historyOpen: historyOpenId === message.id,
+        history: historyMap[message.id],
+        historyLoading: historyLoadingId === message.id,
       }));
     }
     return nodes;
