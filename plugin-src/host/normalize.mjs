@@ -154,6 +154,17 @@ function replyContext(content) {
   return null;
 }
 
+function mentionsFromContent(content) {
+  if (!content || typeof content !== 'object') return [];
+  const set = new Set();
+  for (const key of Object.keys(content)) {
+    const list = content[key]?.contextInfo?.mentionedJid;
+    if (!Array.isArray(list)) continue;
+    for (const jid of list) if (typeof jid === 'string' && jid) set.add(jid);
+  }
+  return [...set];
+}
+
 function typeForContent(content) {
   if (!content || typeof content !== 'object') return 'other';
   if (content.secretEncryptedMessage) return null;
@@ -258,6 +269,7 @@ export function normalizeMessage(raw, {
     mediaDownloaded: false,
     mediaPath: null,
     mediaError: media && media.available === false ? 'media-unavailable' : null,
+    mentions: mentionsFromContent(content),
     replyToId: reply?.id ?? null,
     replyToSender: reply?.sender ?? null,
     replyToText: reply?.text ?? null,

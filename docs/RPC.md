@@ -163,7 +163,8 @@ Pesan (`message`):
   "isRead": true,
   "deleted": false,
   "editedAt": 1798539307000,
-  "editCount": 1
+  "editCount": 1,
+  "mentions": [{ "jid": "41936127787251@lid", "name": "Budi", "users": ["41936127787251", "628111222333"] }]
 }
 ```
 
@@ -175,6 +176,8 @@ didekripsi dan diterapkan otomatis; edit push tidak disimpan sebagai pesan
 
 Chat (`chat`): `{ botId, jid, kind, name, unreadCount, lastMessageId,
 lastMessagePreview, lastMessageAt, pinned, archived, updatedAt, hasMessages }`.
+`unreadCount` mengikuti angka dari WhatsApp (bisa lebih besar dari jumlah pesan
+yang tersinkron); live message menambah 1, dan `POST .../read` mengosongkannya.
 
 Akun (`account`): `{ botId, name, accountJid, accountMasked, state, connected,
 connectedAt, createdAt, qrCodeDataUrl?, error, stats, accessPolicy }`.

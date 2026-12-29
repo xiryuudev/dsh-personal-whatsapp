@@ -49,6 +49,37 @@ function fmtBytes(value) {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 function shortJid(jid) { return String(jid ?? '').replace(/@(s\.whatsapp\.net|lid|g\.us|c\.us)$/u, ''); }
+function renderMentions(text, mentions) {
+  const content = String(text ?? '');
+  if (!content || !Array.isArray(mentions) || mentions.length === 0) return content;
+  const names = new Map();
+  for (const mention of mentions) {
+    if (!mention || typeof mention !== 'object') continue;
+    const name = mention.name || '';
+    if (!name) continue;
+    const users = Array.isArray(mention.users) && mention.users.length > 0
+      ? mention.users
+      : [String(mention.jid || '').split('@')[0]];
+    for (const user of users) if (user) names.set(String(user), name);
+  }
+  if (names.size === 0) return content;
+  const parts = [];
+  let lastIndex = 0;
+  let key = 0;
+  const pattern = /@(\d{5,20})/g;
+  let match;
+  while ((match = pattern.exec(content)) !== null) {
+    const name = names.get(match[1]);
+    if (!name) continue;
+    if (match.index > lastIndex) parts.push(content.slice(lastIndex, match.index));
+    parts.push(h('span', { key: `mention-${key++}`, className: 'dpwa-mention' }, `@${name}`));
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex === 0) return content;
+  if (lastIndex < content.length) parts.push(content.slice(lastIndex));
+  return parts;
+}
+
 function initialOf(name, jid) {
   const text = String(name || shortJid(jid) || '?').trim();
   return (text[0] || '?').toUpperCase();
@@ -389,17 +420,23 @@ function MessageMedia({ t, accountId, message, onToast, onOpenMedia }) {
 function MessageItem({
   t, accountId, message, isGroup, onReply, onDelete, onToast, onOpenMedia,
   editing, editDraft, onEditDraftChange, onSaveEdit, onCancelEdit, savingEdit,
-  onStartEdit, onToggleHistory, historyOpen, history, historyLoading,
+  onStartEdit, onToggleHistory, historyOpen, history, historyLoading, onJump,
 }) {
   const hasMedia = Boolean(message.media);
   const editable = message.fromMe && message.type === 'text' && !message.deleted;
   const edited = Boolean(message.editedAt) || (message.editCount || 0) > 0;
-  return h('div', { className: cx('dpwa-msg-row', message.fromMe && 'is-me') },
+  return h('div', {
+    className: cx('dpwa-msg-row', message.fromMe && 'is-me'),
+    'data-message-id': message.id,
+  },
     (!message.fromMe && isGroup) ? h('div', { className: 'dpwa-msg-sender' }, message.senderName || shortJid(message.senderId)) : null,
     h('div', { className: 'dpwa-bubble' },
-      message.replyTo ? h('div', { className: 'dpwa-bubble-quote' },
+      message.replyTo ? h('div', {
+        className: cx('dpwa-bubble-quote', message.replyTo.id && 'is-clickable'),
+        onClick: () => message.replyTo.id && onJump?.(message.replyTo.id),
+      },
         h('strong', null, t('chat.replyingTo')),
-        h('span', null, message.replyTo.text || message.replyTo.id || '')) : null,
+        h('span', null, renderMentions(message.replyTo.text || message.replyTo.id || '', message.mentions))) : null,
       hasMedia ? h(MessageMedia, { t, accountId, message, onToast, onOpenMedia }) : null,
       editing ? h('div', { className: 'dpwa-edit-box' },
         h('textarea', {
@@ -418,7 +455,7 @@ function MessageItem({
           h('button', { type: 'button', className: 'dpwa-btn is-small is-primary', disabled: savingEdit, onClick: onSaveEdit },
             savingEdit ? t('common.loading') : t('chat.save')),
           h('button', { type: 'button', className: 'dpwa-btn is-small', disabled: savingEdit, onClick: onCancelEdit }, t('common.cancel'))))
-        : (message.text ? h('div', { className: 'dpwa-bubble-text' }, message.text) : null),
+        : (message.text ? h('div', { className: 'dpwa-bubble-text' }, renderMentions(message.text, message.mentions)) : null),
       (!editing && !hasMedia && !message.text) ? h('div', { className: 'dpwa-bubble-text dpwa-muted' }, `[${message.type}]`) : null,
       h('div', { className: 'dpwa-bubble-meta' },
         edited ? h('span', { className: 'dpwa-edited-mark', title: message.editedAt ? fmtListTime(message.editedAt) : '' },
@@ -464,9 +501,14 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const [historyOpenId, setHistoryOpenId] = useState(null);
   const [historyMap, setHistoryMap] = useState({});
   const [historyLoadingId, setHistoryLoadingId] = useState(null);
+  const [unreadDividerId, setUnreadDividerId] = useState(null);
+  const [unreadCountAtOpen, setUnreadCountAtOpen] = useState(0);
+  const [showScrollDown, setShowScrollDown] = useState(false);
   const listRef = useRef(null);
   const fileInputRef = useRef(null);
   const nearBottomRef = useRef(true);
+  const initialScrollRef = useRef(false);
+  const scrollTargetRef = useRef(null);
   const typingTimerRef = useRef(null);
   const lastTypingRef = useRef(0);
 
@@ -514,11 +556,18 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
 
   const openChat = useCallback(async (chat) => {
     if (!account || !chat?.jid) return;
-    nearBottomRef.current = true;
+    const unread = Number(chat.unreadCount) || 0;
+    nearBottomRef.current = unread === 0;
+    initialScrollRef.current = true;
+    scrollTargetRef.current = null;
+    setShowScrollDown(false);
+    setUnreadDividerId(null);
+    setUnreadCountAtOpen(unread);
     setSelected({
       jid: chat.jid,
       name: chat.name || chat.jid,
       kind: chat.kind || (chat.jid.endsWith('@g.us') ? 'group' : 'direct'),
+      unreadCount: unread,
       nonce: Date.now(),
     });
     setDraft('');
@@ -527,13 +576,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     setEditingId(null);
     setEditDraft('');
     setHistoryOpenId(null);
-    try {
-      await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(chat.jid)}/read`, { method: 'POST', body: {} });
-    } catch {
-      // Reading locally still works while offline; the server marks local state.
-    }
-    void loadChats(true);
-  }, [account?.botId, loadChats]);
+  }, []);
 
   const submitNewChat = useCallback(async () => {
     const jid = normalizeChatTarget(newChatValue);
@@ -577,8 +620,17 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
       try {
         const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selected.jid)}/messages?limit=50`);
         if (cancelled) return;
-        setMessages(result.messages || []);
+        const list = result.messages || [];
+        const firstUnread = list.find(item => !item.fromMe && !item.isRead);
+        scrollTargetRef.current = firstUnread?.id || null;
+        setUnreadDividerId(firstUnread?.id || null);
+        setMessages(list);
         setHasMore(result.hasMore === true);
+        if ((selected.unreadCount || 0) > 0 || firstUnread) {
+          void api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selected.jid)}/read`, {
+            method: 'POST', body: {},
+          }).then(() => loadChats(true)).catch(() => undefined);
+        }
       } catch (cause) {
         if (!cancelled) onToast(cause?.message || t('common.error'));
       } finally {
@@ -598,16 +650,47 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   }, [loadLatest, account?.botId, selectedJid]);
 
   useEffect(() => {
+    if (messagesLoading || !initialScrollRef.current) return;
+    initialScrollRef.current = false;
     const el = listRef.current;
     if (!el) return;
+    const targetId = scrollTargetRef.current;
+    const target = targetId
+      ? el.querySelector(`[data-message-id="${String(targetId).replace(/["\\]/g, '\\$&')}"]`)
+      : null;
+    if (target) {
+      target.scrollIntoView({ block: 'start' });
+      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+      nearBottomRef.current = distance < 140;
+      setShowScrollDown(distance > 160);
+      return;
+    }
     el.scrollTop = el.scrollHeight;
-  }, [selected?.nonce]);
+    nearBottomRef.current = true;
+    setShowScrollDown(false);
+  }, [messagesLoading, messages]);
 
   useEffect(() => {
+    if (messagesLoading || initialScrollRef.current) return;
     const el = listRef.current;
     if (!el || !nearBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [messages.length]);
+  }, [messages.length, messagesLoading]);
+
+  const scrollToBottom = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    nearBottomRef.current = true;
+    setShowScrollDown(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  }, []);
+
+  const jumpToMessage = useCallback((id) => {
+    if (!id) return;
+    const el = listRef.current?.querySelector(`[data-message-id="${String(id).replace(/["\\]/g, '\\$&')}"]`);
+    if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    else onToast(t('chat.quotedNotFound'));
+  }, [onToast, t]);
 
   useEffect(() => () => {
     if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
@@ -851,11 +934,21 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const renderMessages = () => {
     const nodes = [];
     let lastDay = '';
-    for (const message of messages) {
+    let dividerShown = false;
+    for (const [index, message] of messages.entries()) {
       const day = fmtDay(message.timestamp);
       if (day !== lastDay) {
         nodes.push(h('div', { key: `day-${day}-${message.id}`, className: 'dpwa-date' }, day));
         lastDay = day;
+      }
+      const showDivider = !dividerShown && (
+        (unreadDividerId && message.id === unreadDividerId)
+        || (!unreadDividerId && index === 0 && unreadCountAtOpen > 0)
+      );
+      if (showDivider) {
+        dividerShown = true;
+        nodes.push(h('div', { key: 'unread-divider', className: 'dpwa-unread-divider' },
+          h('span', null, t('chat.unreadDivider', { count: String(unreadCountAtOpen || 1) }))));
       }
       nodes.push(h(MessageItem, {
         key: message.id,
@@ -867,6 +960,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         onDelete: deleteMessage,
         onToast,
         onOpenMedia,
+        onJump: jumpToMessage,
         editing: editingId === message.id,
         editDraft,
         onEditDraftChange: setEditDraft,
@@ -952,7 +1046,9 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
           ref: listRef,
           onScroll: (event) => {
             const el = event.currentTarget;
-            nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+            const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+            nearBottomRef.current = distance < 140;
+            setShowScrollDown(distance > 160);
           },
         },
         hasMore ? h('div', { style: { alignSelf: 'center' } },
@@ -961,6 +1057,14 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         messagesLoading && messages.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
         !messagesLoading && messages.length === 0 ? h('div', { className: 'dpwa-empty' }, t('chat.noMessages')) : null,
         renderMessages()),
+        showScrollDown ? h('button', {
+          type: 'button',
+          className: 'dpwa-scroll-bottom',
+          'aria-label': t('chat.scrollBottom'),
+          title: t('chat.scrollBottom'),
+          onClick: scrollToBottom,
+        }, h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+          h('path', { d: 'M12 5v14M5 12l7 7 7-7' }))) : null,
         h('footer', { className: 'dpwa-composer' },
           replyTo ? h('div', { className: 'dpwa-reply-banner' },
             h('span', null, `${t('chat.replyingTo')}: ${replyTo.text || replyTo.id}`),

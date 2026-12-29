@@ -53,6 +53,38 @@ test('store keeps incoming unread until explicit mark-read', () => withStore((st
   assert.equal(store.listChats(bot)[0].unreadCount, 0);
 }));
 
+test('history unread count is authoritative even when fewer messages exist', () => withStore((store) => {
+  const bot = 'whatsapp_cccccccccccccccccccccccc';
+  const chat = '120363000000000001@g.us';
+  store.recordMessage({ botId: bot, chatJid: chat, chatKind: 'group', id: 'H1', fromMe: false, senderId: '1@lid', timestamp: 1000, receivedAt: 1000, type: 'text', text: 'a', isRead: true, imported: true });
+  store.recordMessage({ botId: bot, chatJid: chat, chatKind: 'group', id: 'H2', fromMe: false, senderId: '1@lid', timestamp: 2000, receivedAt: 2000, type: 'text', text: 'b', isRead: true, imported: true });
+  store.applyHistoryUnread(bot, chat, 25);
+  assert.equal(store.listChats(bot)[0].unreadCount, 25);
+  assert.equal(store.listMessages(bot, chat).messages.filter(m => !m.isRead).length, 2);
+  store.markChatRead(bot, chat);
+  assert.equal(store.listChats(bot)[0].unreadCount, 0);
+  // live incoming increments the authoritative count
+  store.recordMessage({ botId: bot, chatJid: chat, chatKind: 'group', id: 'L1', fromMe: false, senderId: '1@lid', timestamp: 3000, receivedAt: 3000, type: 'text', text: 'c', isRead: false });
+  assert.equal(store.listChats(bot)[0].unreadCount, 1);
+}));
+
+test('mentions are enriched with contact names and mapped aliases', () => withStore((store) => {
+  const bot = 'whatsapp_dddddddddddddddddddddddd';
+  const chat = '120363000000000002@g.us';
+  store.upsertLidMapping(bot, '41936127787251@lid', '628111222333@s.whatsapp.net');
+  store.upsertContact(bot, '628111222333@s.whatsapp.net', { name: 'Budi' });
+  store.recordMessage({
+    botId: bot, chatJid: chat, chatKind: 'group', id: 'M1', fromMe: false, senderId: '999@lid',
+    timestamp: 1000, receivedAt: 1000, type: 'text', text: 'hai @41936127787251',
+    mentions: ['41936127787251@lid'], isRead: true,
+  });
+  const message = store.listMessages(bot, chat).messages[0];
+  assert.equal(message.mentions.length, 1);
+  assert.equal(message.mentions[0].name, 'Budi');
+  assert.ok(message.mentions[0].users.includes('41936127787251'));
+  assert.ok(message.mentions[0].users.includes('628111222333'));
+}));
+
 test('store correct newest slice order and older cursor', () => withStore((store) => {
   const bot = 'whatsapp_bbbbbbbbbbbbbbbbbbbbbbbb';
   const chat = '120363000000000000@g.us';

@@ -208,6 +208,7 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
       const charlieChat = historyChats.find(chat => chat.jid === historyJid);
       assert.equal(charlieChat.name, 'Charlie');
       assert.equal(charlieChat.unreadCount, 2);
+
       const dinaChat = historyChats.find(chat => chat.jid === '628444444444@s.whatsapp.net');
       assert.equal(dinaChat.name, 'Dina');
       const historyMessages = store.listMessages(botId, historyJid, { limit: 10 }).messages;
@@ -215,6 +216,15 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
       assert.deepEqual(historyMessages.map(m => m.isRead), [true, false, false]);
       assert.equal(historyMessages.every(m => m.imported), true);
       assert.equal(store.listContacts(botId, { q: 'charlie' })[0].name, 'Charlie');
+
+      // WhatsApp unreadCount can exceed the few messages included in history sync
+      sessions[0].state.handlers['messaging-history.set']({
+        syncType: 'RECENT',
+        contacts: [],
+        chats: [{ id: historyJid, unreadCount: 30 }],
+        messages: [],
+      });
+      assert.equal(store.listChats(botId).find(chat => chat.jid === historyJid).unreadCount, 30);
 
       // chats.upsert + contacts.update keep names fresh for a new chat with no history
       const upsertJid = '628555555555@s.whatsapp.net';

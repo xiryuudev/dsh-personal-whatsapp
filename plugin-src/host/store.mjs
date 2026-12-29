@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS messages (
   reply_to_id TEXT,
   reply_to_sender TEXT,
   reply_to_text TEXT,
+  mentions TEXT,
   raw TEXT,
   is_read INTEGER NOT NULL DEFAULT 1,
   deleted INTEGER NOT NULL DEFAULT 0,
@@ -168,6 +169,8 @@ export function messageFromRow(row) {
     deleted: row.deleted === 1,
     editedAt: row.edited_at ? Number(row.edited_at) : null,
     editCount: Number(row.edit_count) || 0,
+    mentions: row.mentions_json ? JSON.parse(row.mentions_json)
+      : row.mentions ? JSON.parse(row.mentions) : rawMentions(row.raw),
   };
 }
 
@@ -211,6 +214,26 @@ function rawMediaPayload(rawText) {
   return null;
 }
 
+function rawMentions(rawText) {
+  if (!rawText) return [];
+  let raw;
+  try { raw = JSON.parse(rawText); } catch { return []; }
+  let content = raw?.message;
+  for (let depth = 0; depth < 5 && content && typeof content === 'object'; depth += 1) {
+    const wrapper = RAW_WRAPPERS.find(key => content[key]?.message);
+    if (!wrapper) break;
+    content = content[wrapper].message;
+  }
+  if (!content || typeof content !== 'object') return [];
+  const set = new Set();
+  for (const key of Object.keys(content)) {
+    const list = content[key]?.contextInfo?.mentionedJid;
+    if (!Array.isArray(list)) continue;
+    for (const jid of list) if (typeof jid === 'string' && jid) set.add(jid);
+  }
+  return [...set];
+}
+
 function rawMediaAvailable(rawText) {
   const payload = rawMediaPayload(rawText);
   return Boolean(payload && ((typeof payload.url === 'string' && payload.url)
@@ -233,6 +256,7 @@ export class Store {
     const columns = new Set(this.#db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
     if (!columns.has('edited_at')) this.#db.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER');
     if (!columns.has('edit_count')) this.#db.exec('ALTER TABLE messages ADD COLUMN edit_count INTEGER NOT NULL DEFAULT 0');
+    if (!columns.has('mentions')) this.#db.exec('ALTER TABLE messages ADD COLUMN mentions TEXT');
   }
 
   close() {
@@ -328,8 +352,10 @@ export class Store {
     `).run(pn, lid, pn, botId, lid);
     this.#db.prepare('DELETE FROM messages WHERE bot_id = ? AND chat_jid = ?').run(botId, lid);
     this.#db.prepare('UPDATE messages SET sender_id = ? WHERE bot_id = ? AND sender_id = ?').run(pn, botId, lid);
+    const mergedUnread = (Number(target?.unread_count) || 0) + (Number(source?.unread_count) || 0);
     if (source) this.#db.prepare('DELETE FROM chats WHERE bot_id = ? AND jid = ?').run(botId, lid);
     this.recomputeChat(botId, pn);
+    this.#db.prepare('UPDATE chats SET unread_count = ? WHERE bot_id = ? AND jid = ?').run(mergedUnread, botId, pn);
     const name = this.resolveName(botId, pn) || this.resolveName(botId, lid);
     if (name && !looksMaskedPhone(name)) this.setChatName(botId, pn, name);
   }
@@ -471,6 +497,8 @@ export class Store {
       }
     }
     this.recomputeChat(botId, chatJid);
+    this.#db.prepare('UPDATE chats SET unread_count = ? WHERE bot_id = ? AND jid = ?')
+      .run(wanted, botId, chatJid);
   }
 
   listChats(botId, { q = '', limit = 200 } = {}) {
@@ -540,8 +568,8 @@ export class Store {
         bot_id, chat_jid, id, sender_id, sender_name, from_me, timestamp, received_at,
         type, text, media_mimetype, media_size, media_name, media_duration, media_ptt,
         media_downloaded, media_path, media_error, reply_to_id, reply_to_sender, reply_to_text,
-        raw, is_read, deleted, imported
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        mentions, raw, is_read, deleted, imported
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       message.botId, message.chatJid, message.id, message.senderId ?? '', message.senderName ?? '',
       message.fromMe ? 1 : 0, timestamp, receivedAt, message.type ?? 'text', message.text ?? '',
@@ -549,6 +577,7 @@ export class Store {
       message.mediaDuration ?? null, message.mediaPtt ? 1 : 0,
       message.mediaDownloaded ? 1 : 0, message.mediaPath ?? null, message.mediaError ?? null,
       message.replyToId ?? null, message.replyToSender ?? null, message.replyToText ?? null,
+      message.mentions && message.mentions.length > 0 ? JSON.stringify(message.mentions) : null,
       message.raw ?? null, message.isRead === false ? 0 : 1, message.deleted ? 1 : 0,
       message.imported ? 1 : 0,
     );
@@ -581,12 +610,8 @@ export class Store {
       SELECT * FROM messages WHERE bot_id = ? AND chat_jid = ? AND deleted = 0
       ORDER BY timestamp DESC, received_at DESC LIMIT 1
     `).get(botId, chatJid);
-    const unread = this.#db.prepare(`
-      SELECT COUNT(*) AS n FROM messages
-      WHERE bot_id = ? AND chat_jid = ? AND deleted = 0 AND from_me = 0 AND is_read = 0
-    `).get(botId, chatJid);
     this.#db.prepare(`
-      UPDATE chats SET last_message_id = ?, last_message_preview = ?, last_message_at = ?, unread_count = ?
+      UPDATE chats SET last_message_id = ?, last_message_preview = ?, last_message_at = ?
       WHERE bot_id = ? AND jid = ?
     `).run(
       last?.id ?? null,
@@ -594,7 +619,6 @@ export class Store {
         text: last.text, type: last.type, media_ptt: last.media_ptt, media_name: last.media_name,
       }) : '',
       last ? Number(last.timestamp) : null,
-      Number(unread?.n) || 0,
       botId, chatJid,
     );
   }
@@ -605,20 +629,41 @@ export class Store {
   }
 
   getMessage(botId, chatJid, id) {
-    return messageFromRow(this.getMessageRow(botId, chatJid, id));
+    const row = this.getMessageRow(botId, chatJid, id);
+    if (!row) return null;
+    return messageFromRow(this.#enrichRows([row])[0]);
   }
 
-  #withSenderNames(rows) {
+  #enrichRows(rows) {
     const cache = new Map();
-    return rows.map((row) => {
-      if (!row || row.from_me === 1 || row.sender_name || !row.sender_id) return row;
-      const key = `${row.bot_id}:${row.sender_id}`;
+    const nameFor = (botId, jid) => {
+      const key = `${botId}:${jid}`;
       let name = cache.get(key);
       if (name === undefined) {
-        name = this.resolveName(row.bot_id, row.sender_id);
+        name = this.resolveName(botId, jid);
         cache.set(key, name);
       }
-      return name ? { ...row, sender_name: name } : row;
+      return name;
+    };
+    return rows.map((row) => {
+      if (!row) return row;
+      let next = row;
+      if (row.from_me !== 1 && !row.sender_name && row.sender_id) {
+        const name = nameFor(row.bot_id, row.sender_id);
+        if (name) next = { ...next, sender_name: name };
+      }
+      const mentions = row.mentions ? (() => { try { return JSON.parse(row.mentions); } catch { return []; } })()
+        : rawMentions(row.raw);
+      if (Array.isArray(mentions) && mentions.length > 0) {
+        const enriched = mentions.map((jid) => {
+          const mapped = this.resolveMappedJid(row.bot_id, jid);
+          const users = [String(jid).split('@')[0]];
+          if (mapped) users.push(String(mapped).split('@')[0]);
+          return { jid, name: nameFor(row.bot_id, jid) || '', users };
+        });
+        next = { ...next, mentions_json: JSON.stringify(enriched) };
+      }
+      return next;
     });
   }
 
@@ -636,14 +681,14 @@ export class Store {
         ORDER BY timestamp DESC, received_at DESC LIMIT ?
       `).all(botId, chatJid, Number(before), capped + 1);
     }
-    rows = this.#withSenderNames(rows);
+    rows = this.#enrichRows(rows);
     const hasMore = rows.length > capped;
     const slice = rows.slice(0, capped).reverse();
     return { messages: slice.map(messageFromRow), hasMore };
   }
 
   exportMessages(botId, chatJid, limit = 5000) {
-    const rows = this.#withSenderNames(this.#db.prepare(`
+    const rows = this.#enrichRows(this.#db.prepare(`
       SELECT * FROM messages WHERE bot_id = ? AND chat_jid = ? AND deleted = 0
       ORDER BY timestamp ASC, received_at ASC LIMIT ?
     `).all(botId, chatJid, limit));
@@ -684,6 +729,13 @@ export class Store {
       `).run(botId, chatJid);
     }
     this.recomputeChat(botId, chatJid);
+    if (Array.isArray(ids)) {
+      const chat = this.getChat(botId, chatJid);
+      const remaining = Math.max(0, (chat?.unreadCount ?? 0) - rows.length);
+      this.#db.prepare('UPDATE chats SET unread_count = ? WHERE bot_id = ? AND jid = ?').run(remaining, botId, chatJid);
+    } else {
+      this.#db.prepare('UPDATE chats SET unread_count = 0 WHERE bot_id = ? AND jid = ?').run(botId, chatJid);
+    }
     return rows;
   }
 
@@ -764,7 +816,7 @@ export class Store {
       params.push(Number(before));
     }
     params.push(capped + 1);
-    const rows = this.#withSenderNames(this.#db.prepare(`
+    const rows = this.#enrichRows(this.#db.prepare(`
       SELECT m.*, c.name AS chat_name FROM messages m
       LEFT JOIN chats c ON c.bot_id = m.bot_id AND c.jid = m.chat_jid
       WHERE ${where} ORDER BY m.timestamp DESC, m.received_at DESC LIMIT ?
@@ -785,7 +837,7 @@ export class Store {
     if (!term) return [];
     const like = `%${term.replace(/[%_]/g, ch => `\\${ch}`)}%`;
     const capped = Math.min(Math.max(Number(limit) || 50, 1), 200);
-    const rows = this.#withSenderNames(this.#db.prepare(`
+    const rows = this.#enrichRows(this.#db.prepare(`
       SELECT m.*, c.name AS chat_name FROM messages m
       LEFT JOIN chats c ON c.bot_id = m.bot_id AND c.jid = m.chat_jid
       WHERE m.bot_id = ? AND m.deleted = 0

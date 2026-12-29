@@ -104,6 +104,20 @@ test('normalizeMessage extracts media metadata, reply context and ignores noise'
   assert.equal(downloadable.mediaError, null);
 });
 
+test('normalizeMessage extracts mentioned JIDs', () => {
+  const msg = normalizeMessage({
+    key: { remoteJid: '120@g.us', fromMe: false, id: 'MEN1', participant: '999@lid' },
+    message: {
+      extendedTextMessage: {
+        text: 'hai @41936127787251',
+        contextInfo: { mentionedJid: ['41936127787251@lid', '628111222333@s.whatsapp.net'] },
+      },
+    },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.deepEqual(msg.mentions, ['41936127787251@lid', '628111222333@s.whatsapp.net']);
+});
+
 test('quotedForRow supports synthetic quotes without raw data', () => {
   const quoted = quotedForRow({
     chat_jid: '628111@s.whatsapp.net', from_me: 0, id: 'm1', sender_id: '628111@s.whatsapp.net',

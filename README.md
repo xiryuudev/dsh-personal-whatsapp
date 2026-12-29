@@ -39,6 +39,12 @@ eksternal maupun agent AI.
 - **Satu kontak = satu chat** — chat `@lid` dan `@s.whatsapp.net` untuk orang
   yang sama digabung ke chat kanonik `@s.whatsapp.net` begitu pemetaan
   LID↔PN diketahui (saat connect, history sync, atau pesan masuk).
+- **Unread akurat & lompat ke unread pertama** — `unreadCount` diambil dari
+  WhatsApp (tidak ditimpa jumlah pesan tersinkron); membuka chat mem-scroll ke
+  pesan belum dibaca paling awal dengan pemisah "N pesan belum dibaca".
+- **Mention & tombol scroll** — mention `@nomor` ditampilkan sebagai nama
+  kontak/nickname; quote bisa diklik untuk lompat ke pesan asli; tombol bulat
+  panah bawah melayang di atas composer untuk langsung ke pesan terbaru.
 - **Avatar** — foto profil diambil on-demand lewat
   `/accounts/:botId/avatars/:jid`, di-cache 1 jam, dan otomatis divalidasi
   ulang bila URL foto berubah.
