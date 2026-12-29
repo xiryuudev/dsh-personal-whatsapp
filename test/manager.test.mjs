@@ -12,9 +12,9 @@ const silentLogger = { info() {}, warn() {}, error() {} };
 const nowSec = Math.floor(Date.now() / 1000);
 const tick = () => new Promise(resolve => setTimeout(resolve, 10));
 
-function makeSessionFactory(identity, onCreate) {
+function makeSessionFactory(identity, onCreate, profiles = {}) {
   return (opts) => {
-    const state = { handlers: {}, calls: [], closed: false, loggedOut: false, opts };
+    const state = { handlers: {}, calls: [], profileCalls: [], closed: false, loggedOut: false, opts };
     let resolveReady;
     let rejectReady;
     const ready = new Promise((resolve, reject) => {
@@ -34,6 +34,10 @@ function makeSessionFactory(identity, onCreate) {
       },
       readMessages: async (keys) => { state.calls.push({ type: 'read', keys }); },
       sendPresenceUpdate: async (presence, jid) => { state.calls.push({ type: 'presence', presence, jid }); },
+      profilePictureUrl: async (jid) => {
+        state.profileCalls.push(jid);
+        return Object.hasOwn(profiles, jid) ? profiles[jid] : null;
+      },
       updateMediaMessage: async message => message,
       groupFetchAllParticipating: async () => ({}),
       groupMetadata: async jid => ({ id: jid, subject: 'Grup', desc: '', participants: [{ id: '1' }] }),
@@ -61,6 +65,17 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
   const chatJid = '628111111111@s.whatsapp.net';
   const botId = deriveWhatsappBotId(accountJid);
   let downloadCalls = 0;
+  let fetchCalls = 0;
+  const avatarBytes = Buffer.from('AVATARDATA');
+  const fetchImpl = async () => {
+    fetchCalls += 1;
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: (name) => (name.toLowerCase() === 'content-type' ? 'image/jpeg' : null) },
+      arrayBuffer: async () => avatarBytes.buffer.slice(avatarBytes.byteOffset, avatarBytes.byteOffset + avatarBytes.byteLength),
+    };
+  };
   try {
     await configStore.load();
     await configStore.save({
@@ -77,11 +92,13 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
       return session;
     };
     const manager = new WhatsappManager({
-      dataDir, store, configStore, logger: silentLogger, createSession,
+      dataDir, store, configStore, logger: silentLogger, createSession, fetchImpl,
       downloadMedia: async () => { downloadCalls += 1; return Buffer.from('DLIMG'); },
     });
     try {
-      queue.push(makeSessionFactory({ accountJid, name: 'Test Bot' }, s => s.resolveReady()));
+      queue.push(makeSessionFactory({ accountJid, name: 'Test Bot' }, s => s.resolveReady(), {
+        [chatJid]: 'https://pps.example/avatar.jpg',
+      }));
       await manager.start();
       await tick();
       assert.equal(manager.getAccount(botId).state, 'connected');
@@ -148,6 +165,19 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
       // delete for me recomputes chat state
       await manager.deleteMessageForMe(botId, chatJid, 'IN2');
       assert.equal(store.listMessages(botId, chatJid, { limit: 50 }).messages.some(m => m.id === 'IN2'), false);
+
+      // avatar is downloaded on demand and cached; missing avatar is negative-cached
+      const avatar = await manager.getAvatar(botId, chatJid);
+      assert.equal(avatar.mimetype, 'image/jpeg');
+      assert.equal(readFileSync(avatar.path, 'utf8'), 'AVATARDATA');
+      assert.equal(fetchCalls, 1);
+      const avatarAgain = await manager.getAvatar(botId, chatJid);
+      assert.equal(avatarAgain.path, avatar.path);
+      assert.equal(fetchCalls, 1);
+      const noAvatarJid = '628222222222@s.whatsapp.net';
+      assert.equal(await manager.getAvatar(botId, noAvatarJid), null);
+      assert.equal(await manager.getAvatar(botId, noAvatarJid), null);
+      assert.equal(sessions[0].state.profileCalls.filter(jid => jid === noAvatarJid).length, 1);
 
       // reconnect swaps runtime
       queue.push(makeSessionFactory({ accountJid, name: 'Test Bot' }, s => s.resolveReady()));

@@ -1,8 +1,9 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
   rmSync,
   statSync,
@@ -23,6 +24,9 @@ const SEND_TIMEOUT_MS = 60_000;
 const MEDIA_DOWNLOAD_TIMEOUT_MS = 90_000;
 const PROVISION_TTL_MS = 60_000;
 const PROVISION_POLL_MS = 2_000;
+const AVATAR_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const AVATAR_NEGATIVE_TTL_MS = 10 * 60 * 1000;
+const AVATAR_FETCH_TIMEOUT_MS = 15_000;
 const MEDIA_TYPES = new Set(['image', 'video', 'audio', 'document', 'sticker']);
 const JID_PATTERN = /^[A-Za-z0-9._:@-]{3,128}$/;
 const MESSAGE_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
@@ -86,6 +90,9 @@ export class WhatsappManager {
   #autoStart;
   #createSession;
   #downloadMedia;
+  #fetchImpl;
+  #avatarNegative = new Map();
+  #avatarInflight = new Map();
   #runtimes = new Map();
   #provisionAttempt = null;
   #provisionInterval = null;
@@ -100,6 +107,7 @@ export class WhatsappManager {
     autoStart = true,
     createSession = createWhatsappWebSession,
     downloadMedia = downloadMediaMessage,
+    fetchImpl = globalThis.fetch,
   }) {
     if (!dataDir || !store || !configStore) {
       throw new TypeError('WhatsappManager requires dataDir, store and configStore');
@@ -113,6 +121,7 @@ export class WhatsappManager {
     this.#autoStart = autoStart !== false;
     this.#createSession = createSession;
     this.#downloadMedia = downloadMedia;
+    this.#fetchImpl = fetchImpl;
     hardenDir(this.#authRoot);
     hardenDir(this.#mediaRoot);
   }
@@ -764,6 +773,82 @@ export class WhatsappManager {
       size: buffer.length,
       inline: row.type === 'image' || row.type === 'video' || row.type === 'audio' || row.type === 'sticker',
     };
+  }
+
+  // ---------------- avatars ----------------
+
+  async getAvatar(botId, jid) {
+    if (!JID_PATTERN.test(jid)) throw badRequest('jid tidak valid', 'invalid-target');
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const dir = join(this.#mediaRoot, botId, 'avatars');
+    hardenDir(dir);
+    const key = `${botId}:${jid}`;
+    const safe = `${safeSegment(jid, 'avatar')}-${createHash('sha256').update(jid).digest('hex').slice(0, 10)}`;
+    const filePath = join(dir, safe);
+    const metaPath = `${filePath}.json`;
+    const readCached = () => {
+      if (!existsSync(filePath)) return null;
+      let mimetype = 'image/jpeg';
+      let fetchedAt = 0;
+      try {
+        const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+        if (typeof meta.mimetype === 'string' && meta.mimetype.startsWith('image/')) mimetype = meta.mimetype;
+        if (Number.isFinite(meta.fetchedAt)) fetchedAt = meta.fetchedAt;
+      } catch {
+        // treat missing meta as stale cache
+      }
+      return { path: filePath, mimetype, size: statSync(filePath).size, fetchedAt };
+    };
+    const cached = readCached();
+    if (cached && Date.now() - cached.fetchedAt < AVATAR_TTL_MS) {
+      return { path: cached.path, mimetype: cached.mimetype, size: cached.size };
+    }
+    const negativeUntil = this.#avatarNegative.get(key);
+    if (negativeUntil && negativeUntil > Date.now()) return null;
+    const rt = this.#runtimes.get(botId);
+    const sock = rt?.connected ? rt.session?.socket : null;
+    if (!sock || typeof sock.profilePictureUrl !== 'function') {
+      if (cached) return { path: cached.path, mimetype: cached.mimetype, size: cached.size };
+      return null;
+    }
+    const inflight = this.#avatarInflight.get(key);
+    if (inflight) return inflight;
+    const stale = cached;
+    const task = (async () => {
+      let url = null;
+      try {
+        url = await withTimeout(sock.profilePictureUrl(jid, 'preview'), AVATAR_FETCH_TIMEOUT_MS, 'avatar query timeout');
+      } catch {
+        url = null;
+      }
+      if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
+        this.#avatarNegative.set(key, Date.now() + AVATAR_NEGATIVE_TTL_MS);
+        if (existsSync(filePath)) { try { rmSync(filePath, { force: true }); } catch { /* ignore */ } }
+        if (existsSync(metaPath)) { try { rmSync(metaPath, { force: true }); } catch { /* ignore */ } }
+        return null;
+      }
+      try {
+        const response = await withTimeout(
+          Promise.resolve(this.#fetchImpl(url, { signal: AbortSignal.timeout(AVATAR_FETCH_TIMEOUT_MS) })),
+          AVATAR_FETCH_TIMEOUT_MS + 1000,
+          'avatar fetch timeout',
+        );
+        if (!response || !response.ok) throw new Error(`avatar HTTP ${response?.status ?? 'error'}`);
+        const mimetype = String(response.headers?.get?.('content-type') || 'image/jpeg').split(';', 1)[0].trim().toLowerCase();
+        if (!mimetype.startsWith('image/')) throw new Error('avatar response is not an image');
+        const buffer = Buffer.from(await response.arrayBuffer());
+        if (buffer.length === 0 || buffer.length > 10 * 1024 * 1024) throw new Error('avatar size invalid');
+        writeFileSync(filePath, buffer, { mode: 0o600 });
+        writeFileSync(metaPath, `${JSON.stringify({ mimetype, fetchedAt: Date.now() })}\n`, { mode: 0o600 });
+        return { path: filePath, mimetype, size: buffer.length };
+      } catch (error) {
+        if (stale) return { path: stale.path, mimetype: stale.mimetype, size: stale.size };
+        this.#logger.warn?.(`[personal-whatsapp] avatar fetch failed for ${jid}: ${error?.message ?? error}`);
+        throw new AppError(502, 'avatar-fetch-failed', 'Gagal mengambil foto profil dari WhatsApp');
+      }
+    })().finally(() => this.#avatarInflight.delete(key));
+    this.#avatarInflight.set(key, task);
+    return task;
   }
 
   // ---------------- provisioning ----------------

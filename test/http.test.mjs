@@ -44,6 +44,10 @@ test('v1 HTTP handler enforces Bearer token and routes endpoints', async (t) => 
       calls.push(['mediaFile', botId, jid, id]);
       return { path: mediaFile, mimetype: 'image/png', name: 'x.png', size: 4, inline: true };
     },
+    avatarFile: async (botId, jid) => {
+      calls.push(['avatarFile', botId, jid]);
+      return { path: mediaFile, mimetype: 'image/png', size: 4 };
+    },
     exportChat: async (botId, jid, format) => {
       calls.push(['exportChat', botId, jid, format]);
       return { format, filename: 'chat.txt', mimetype: 'text/plain; charset=utf-8', content: 'hello-export' };
@@ -94,6 +98,13 @@ test('v1 HTTP handler enforces Bearer token and routes endpoints', async (t) => 
   assert.match(response.headers.get('content-disposition'), /^inline;/);
   assert.equal(await response.text(), 'PNGD');
   assert.deepEqual(calls.at(-1), ['mediaFile', 'b1', '6281@s.whatsapp.net', 'IMG1']);
+
+  response = await fetch(`${base}/accounts/b1/avatars/6281%40s.whatsapp.net`, { headers });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.equal(response.headers.get('cache-control'), 'private, max-age=300');
+  assert.equal(await response.text(), 'PNGD');
+  assert.deepEqual(calls.at(-1), ['avatarFile', 'b1', '6281@s.whatsapp.net']);
 
   response = await fetch(`${base}/accounts/b1/chats/6281%40s.whatsapp.net/export?format=txt`, { headers });
   assert.equal(response.status, 200);

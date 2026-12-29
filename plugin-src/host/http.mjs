@@ -280,6 +280,28 @@ export function createV1Handler({ service, settings, logger = console }) {
         return;
       }
 
+      if (seg[2] === 'avatars' && seg.length === 4) {
+        if (method !== 'GET' && method !== 'HEAD') return methodNotAllowed(res, 'GET, HEAD');
+        const file = await service.avatarFile(botId, seg[3]);
+        res.writeHead(200, {
+          'content-type': file.mimetype,
+          'content-length': String(file.size),
+          'content-disposition': 'inline',
+          'cache-control': 'private, max-age=300',
+          'x-content-type-options': 'nosniff',
+        });
+        if (method === 'HEAD') {
+          res.end();
+          return;
+        }
+        try {
+          await pipeline(createReadStream(file.path), res);
+        } catch (cause) {
+          if (!res.destroyed) res.destroy(cause);
+        }
+        return;
+      }
+
       if (seg[2] === 'media' && seg.length === 3) {
         if (method !== 'GET') return methodNotAllowed(res, 'GET');
         jsonResponse(res, 200, await service.media(botId, {

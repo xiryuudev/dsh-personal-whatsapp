@@ -94,6 +94,7 @@ const CSS = String.raw`
   overflow: hidden;
 }
 .dpwa-avatar.is-group { background: #e8f0fe; color: #1a56c4; }
+.dpwa-avatar-img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .dpwa-chatitem-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .dpwa-chatitem-top { display: flex; align-items: baseline; gap: 8px; justify-content: space-between; }
 .dpwa-chatitem-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

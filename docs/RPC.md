@@ -118,6 +118,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | GET | `/accounts/:botId/contacts?q=&limit=300` | Kontak + grup (gabungan, terurut nama) |
 | GET | `/accounts/:botId/groups?q=` | Hanya grup |
 | GET | `/accounts/:botId/groups/:jid` | Metadata grup (live dari WA bila terhubung, fallback cache) |
+| GET | `/accounts/:botId/avatars/:jid` | Foto profil chat/kontak/grup (on-demand, di-cache 7 hari di `media/<botId>/avatars/`; `404 no-avatar` kalau tidak ada) |
 
 ## Settings
 

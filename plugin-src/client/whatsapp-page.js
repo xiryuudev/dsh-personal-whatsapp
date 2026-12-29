@@ -75,8 +75,35 @@ function mergeLatest(previous, latest) {
   return [...map.values()].sort((a, b) => (a.timestamp - b.timestamp) || (a.receivedAt - b.receivedAt));
 }
 
-function Avatar({ name, jid, group }) {
-  return h('div', { className: cx('dpwa-avatar', group && 'is-group'), 'aria-hidden': true }, initialOf(name, jid));
+function Avatar({ name, jid, group, accountId }) {
+  const [url, setUrl] = useState(null);
+  useEffect(() => {
+    if (!accountId || !jid) {
+      setUrl(null);
+      return undefined;
+    }
+    let cancelled = false;
+    let objectUrl = null;
+    setUrl(null);
+    (async () => {
+      try {
+        const blob = await api.blob(`/accounts/${accountId}/avatars/${encodeURIComponent(jid)}`);
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setUrl(objectUrl);
+      } catch {
+        // No profile picture (or account offline) — keep the initials.
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [accountId, jid]);
+  return h('div', { className: cx('dpwa-avatar', group && 'is-group'), 'aria-hidden': true },
+    url
+      ? h('img', { className: 'dpwa-avatar-img', src: url, alt: '' })
+      : initialOf(name, jid));
 }
 
 function StatusBadge({ state, t }) {
@@ -494,7 +521,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast }) {
           className: cx('dpwa-chatitem', selected?.jid === chat.jid && 'is-active'),
           onClick: () => void openChat(chat),
         },
-        h(Avatar, { name: chat.name, jid: chat.jid, group: chat.kind === 'group' }),
+        h(Avatar, { name: chat.name, jid: chat.jid, group: chat.kind === 'group', accountId: account.botId }),
         h('span', { className: 'dpwa-chatitem-main' },
           h('span', { className: 'dpwa-chatitem-top' },
             h('span', { className: 'dpwa-chatitem-name' }, chat.name || chat.jid),
@@ -505,7 +532,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast }) {
     h('section', { className: cx('dpwa-thread', !selected && 'is-empty') },
       !selected ? h('div', { className: 'dpwa-empty', style: { margin: 'auto' } }, t('chat.empty')) : h(React.Fragment, null,
         h('header', { className: 'dpwa-thread-head' },
-          h(Avatar, { name: selected.name, jid: selected.jid, group: isGroup }),
+          h(Avatar, { name: selected.name, jid: selected.jid, group: isGroup, accountId: account.botId }),
           h('div', { className: 'dpwa-thread-title' },
             h('div', { className: 'dpwa-thread-name' }, selected.name || t('chat.unnamed')),
             h('div', { className: 'dpwa-thread-sub' }, `${isGroup ? t('contacts.group') : ''}${isGroup ? ' · ' : ''}${selected.jid}`)),
@@ -617,7 +644,7 @@ function ContactsTab({ t, account, onOpenChat, onToast }) {
     !loading && items.length === 0 ? h('div', { className: 'dpwa-empty' }, t('contacts.empty')) : null,
     h('div', { className: 'dpwa-contact-grid' },
       items.map(item => h('div', { key: `${item.kind}-${item.jid}`, className: 'dpwa-contact-card' },
-        h(Avatar, { name: item.name, jid: item.jid, group: item.kind === 'group' }),
+        h(Avatar, { name: item.name, jid: item.jid, group: item.kind === 'group', accountId: account.botId }),
         h('div', { className: 'dpwa-contact-main' },
           h('div', { className: 'dpwa-contact-name' }, item.name || item.jid),
           h('div', { className: 'dpwa-contact-sub' },
@@ -791,7 +818,7 @@ function AccountsTab({
             : null)) : null,
       accounts.map(account => h('article', { key: account.botId, className: 'dpwa-account-card' },
         h('div', { className: 'dpwa-account-head' },
-          h(Avatar, { name: account.name, jid: account.accountJid }),
+          h(Avatar, { name: account.name, jid: account.accountJid, accountId: account.botId }),
           h('div', { className: 'dpwa-account-name' }, account.name || t('chat.unnamed')),
           h(StatusBadge, { state: account.state, t })),
         h('dl', { className: 'dpwa-account-meta' },

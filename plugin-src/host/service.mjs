@@ -234,6 +234,14 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       return manager.getMediaFile(botId, chatJid, messageId);
     },
 
+    async avatarFile(botId, jid) {
+      requireAccount(botId);
+      requireChatJid(jid);
+      const file = await manager.getAvatar(botId, jid);
+      if (!file) throw new AppError(404, 'no-avatar', 'Foto profil tidak tersedia');
+      return file;
+    },
+
     async media(botId, { kind = '', limit, before } = {}) {
       requireAccount(botId);
       if (kind && !['image', 'video', 'audio', 'document', 'sticker'].includes(kind)) {
@@ -346,6 +354,7 @@ export function createService({ manager, store, settings, dataDir, version = '0.
           'POST /accounts/:botId/chats/:jid/typing {state}',
           'GET /accounts/:botId/chats/:jid/export?format=json|txt',
           'GET /accounts/:botId/messages/:chatJid/:messageId/media',
+          'GET /accounts/:botId/avatars/:jid',
           'DELETE /accounts/:botId/chats/:chatJid/messages/:messageId',
           'GET /accounts/:botId/media?kind=&limit=&before=',
           'GET /accounts/:botId/contacts?q=&limit=',
