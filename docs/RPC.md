@@ -1,0 +1,165 @@
+# Personal WhatsApp — RPC API
+
+Base URL: `http://127.0.0.1:<DSH port>/api/personal-whatsapp/v1`
+(lihat **Settings → RPC & data** di dashboard untuk URL dan token persis).
+
+Autentikasi: header `Authorization: Bearer <apiToken>`.
+Token tersimpan di `~/.dsh/integrations/dsh-personal-whatsapp/settings.json`
+dan bisa dirotasi dari dashboard (tombol **Rotate token**).
+
+Semua respons error berbentuk:
+
+```json
+{ "error": { "code": "unknown-account", "message": "Akun WhatsApp tidak ditemukan" } }
+```
+
+Status umum: `400` input salah, `401` token salah, `404` tidak ditemukan,
+`413` payload terlalu besar, `503` akun belum terhubung, `410` media sudah
+kedaluwarsa/tidak tersedia.
+
+## Aturan read
+
+- Pesan masuk **tidak pernah** otomatis ditandai dibaca.
+- `GET /chats/:jid/messages`, `GET /media`, `GET /search` tidak mengubah status
+  read.
+- Read hanya berubah lewat `POST /chats/:jid/read` dan saat chat dibuka di
+  dashboard (dashboard memanggil endpoint yang sama).
+
+## Accounts
+
+| Method | Path | Keterangan |
+|---|---|---|
+| GET | `/accounts` | Daftar akun + status + `totals` + `provisioning` aktif |
+| POST | `/accounts/provision` | Mulai pairing QR; return `attemptId`, poll pakai endpoint berikut |
+| GET | `/accounts/provision/:attemptId` | Status pairing (`starting/pending/connecting/connected/failed`) + `qrCodeDataUrl` |
+| POST | `/accounts/provision/:attemptId/cancel` | Batalkan pairing |
+| GET | `/accounts/:botId` | Status satu akun |
+| POST | `/accounts/:botId/reconnect` | Putus lalu sambung ulang socket |
+| DELETE | `/accounts/:botId` | Logout perangkat + hapus akun/auth/media/data lokal |
+
+Contoh:
+
+```bash
+TOKEN='...'
+BOT='whatsapp_07b7b123ae1089b990862df1'
+curl -s -H "Authorization: Bearer $TOKEN" \
+  http://127.0.0.1:46275/api/personal-whatsapp/v1/accounts | jq
+```
+
+## Chats & pesan
+
+| Method | Path | Body / Query |
+|---|---|---|
+| GET | `/accounts/:botId/chats?q=&limit=200` | Cari nama/JID/isi pesan |
+| GET | `/accounts/:botId/chats/:jid/messages?limit=50&before=<ms>` | Riwayat (tanpa mark-read) |
+| POST | `/accounts/:botId/chats/:jid/messages` | `{ "text": "...", "replyTo": "<messageId>", "format": "plain\|markdown" }` |
+| POST | `/accounts/:botId/chats/:jid/read` | `{ "messageIds": ["..."] }` atau `{}` = semua pesan belum dibaca di chat |
+| POST | `/accounts/:botId/chats/:jid/typing` | `{ "state": "composing" }` / `paused` |
+| DELETE | `/accounts/:botId/chats/:chatJid/messages/:messageId` | Hapus **untuk saya** (lokal, tidak revoke di WA) |
+| GET | `/accounts/:botId/chats/:jid/export?format=json` | `format=json` atau `txt` |
+| GET | `/accounts/:botId/search?q=&limit=50` | Cari pesan + kontak |
+
+Contoh kirim teks:
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  http://127.0.0.1:46275/api/personal-whatsapp/v1/accounts/$BOT/chats/6289650943134@s.whatsapp.net/messages \
+  -d '{"text":"Halo dari RPC Personal WhatsApp"}'
+```
+
+`format: "markdown"` mengonversi `**tebal**`, `*miring*`, `~~coret~~`, heading
+ke dialek WhatsApp sebelum dikirim. Pesan panjang dipecah otomatis di ~4000
+karakter. `replyTo` adalah `id` pesan di chat tersebut.
+
+## Media
+
+| Method | Path | Keterangan |
+|---|---|---|
+| POST | `/accounts/:botId/chats/:jid/media` | Kirim media (JSON base64) |
+| GET | `/accounts/:botId/messages/:chatJid/:messageId/media` | Unduh media on-demand (stream binary, header `Content-Type` & `Content-Disposition`) |
+| GET | `/accounts/:botId/media?kind=&limit=60&before=<ms>` | Daftar pesan bermedia |
+
+Body kirim media:
+
+```json
+{
+  "kind": "image",
+  "data": "data:image/png;base64,iVBORw0KGgo...",
+  "mimetype": "image/png",
+  "fileName": "foto.png",
+  "caption": "opsional",
+  "replyTo": "opsional-message-id",
+  "ptt": false
+}
+```
+
+- `kind`: `image`, `video`, `audio`, `document`, `sticker`.
+- `data`: base64 mentah atau data URL; maksimal 64 MB binary.
+- `audio` + `"ptt": true` = voice note.
+- `sticker` mengirim buffer apa adanya (gunakan WebP).
+- Media yang pernah diunduh/dikirim disimpan di
+  `~/.dsh/integrations/dsh-personal-whatsapp/media/`; unduhan berikutnya tidak
+  memanggil WhatsApp lagi. Media masuk baru diunduh saat endpoint media
+  dipanggil pertama kali (on-demand). Jika server WhatsApp sudah menghapus
+  media lama, endpoint mengembalikan `410 media-unavailable`.
+
+Contoh unduh:
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" \
+  -o foto.jpg \
+  http://127.0.0.1:46275/api/personal-whatsapp/v1/accounts/$BOT/messages/6289650943134%40s.whatsapp.net/MSGID/media
+```
+
+## Kontak & grup
+
+| Method | Path | Keterangan |
+|---|---|---|
+| GET | `/accounts/:botId/contacts?q=&limit=300` | Kontak + grup (gabungan, terurut nama) |
+| GET | `/accounts/:botId/groups?q=` | Hanya grup |
+| GET | `/accounts/:botId/groups/:jid` | Metadata grup (live dari WA bila terhubung, fallback cache) |
+
+## Settings
+
+| Method | Path | Keterangan |
+|---|---|---|
+| GET | `/settings` | Info versi, `dataDir`, `autoStart` (tanpa token) |
+| GET | `/health` | Cek hidup + versi |
+| GET | `/` | Daftar endpoint |
+
+Rotasi token hanya lewat route browser yang dilindungi sesi DSH:
+`GET/POST /api/personal-whatsapp/token` (dipanggil dashboard). Route ini tidak
+memakai Bearer token.
+
+## Bentuk data
+
+Pesan (`message`):
+
+```json
+{
+  "id": "3EB0...",
+  "botId": "whatsapp_...",
+  "chatJid": "628...@s.whatsapp.net",
+  "fromMe": false,
+  "senderId": "628...@lid",
+  "senderName": "Alice",
+  "timestamp": 1798523458258,
+  "type": "text | image | video | audio | document | sticker | location | contact | other",
+  "text": "isi atau caption",
+  "media": {
+    "mimetype": "image/jpeg", "size": 1234, "name": null,
+    "duration": null, "ptt": false, "downloaded": false, "error": null
+  },
+  "replyTo": { "id": "...", "senderId": "...", "senderName": null, "text": "..." },
+  "imported": false,
+  "isRead": true,
+  "deleted": false
+}
+```
+
+Chat (`chat`): `{ botId, jid, kind, name, unreadCount, lastMessageId,
+lastMessagePreview, lastMessageAt, pinned, archived, updatedAt, hasMessages }`.
+
+Akun (`account`): `{ botId, name, accountJid, accountMasked, state, connected,
+connectedAt, createdAt, qrCodeDataUrl?, error, stats, accessPolicy }`.
+`state`: `connected | connecting | reconnecting | qr | error | offline | logged-out`.

@@ -1,0 +1,235 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { WhatsappConfigStore, deriveWhatsappBotId } from '../src/channels/whatsapp/config-store.mjs';
+import { WhatsappManager } from '../plugin-src/host/manager.mjs';
+import { Store } from '../plugin-src/host/store.mjs';
+
+const silentLogger = { info() {}, warn() {}, error() {} };
+const nowSec = Math.floor(Date.now() / 1000);
+const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+
+function makeSessionFactory(identity, onCreate) {
+  return (opts) => {
+    const state = { handlers: {}, calls: [], closed: false, loggedOut: false, opts };
+    let resolveReady;
+    let rejectReady;
+    const ready = new Promise((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
+    const socket = {
+      ev: { on(event, fn) { state.handlers[event] = fn; } },
+      sendMessage: async (jid, content, options) => {
+        state.calls.push({ type: 'send', jid, content, options });
+        return {
+          key: { remoteJid: jid, fromMe: true, id: `SENT${state.calls.length}` },
+          message: content,
+          messageTimestamp: nowSec,
+          status: 1,
+        };
+      },
+      readMessages: async (keys) => { state.calls.push({ type: 'read', keys }); },
+      sendPresenceUpdate: async (presence, jid) => { state.calls.push({ type: 'presence', presence, jid }); },
+      updateMediaMessage: async message => message,
+      groupFetchAllParticipating: async () => ({}),
+      groupMetadata: async jid => ({ id: jid, subject: 'Grup', desc: '', participants: [{ id: '1' }] }),
+    };
+    const session = {
+      socket,
+      ready,
+      state,
+      close: async () => { state.closed = true; },
+      logout: async () => { state.loggedOut = true; state.closed = true; },
+      resolveReady: (value) => resolveReady(value ?? identity),
+      rejectReady: (error) => rejectReady(error),
+    };
+    onCreate?.(session);
+    return session;
+  };
+}
+
+test('manager connects, stores incoming, enforces read rules, sends, downloads media and removes account', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dpwa-manager-'));
+  const dataDir = join(root, 'data');
+  const store = new Store(join(dataDir, 'store.sqlite'));
+  const configStore = new WhatsappConfigStore(join(dataDir, 'config.json'));
+  const accountJid = '628000000001@s.whatsapp.net';
+  const chatJid = '628111111111@s.whatsapp.net';
+  const botId = deriveWhatsappBotId(accountJid);
+  let downloadCalls = 0;
+  try {
+    await configStore.load();
+    await configStore.save({
+      botId, accountJid, authDirectory: '11111111-1111-4111-8111-111111111111',
+      name: 'Test Bot', createdAt: new Date().toISOString(), connectedAt: null,
+    });
+    const queue = [];
+    const sessions = [];
+    const createSession = async (opts) => {
+      const factory = queue.shift();
+      if (!factory) throw new Error('unexpected createSession call');
+      const session = factory(opts);
+      sessions.push(session);
+      return session;
+    };
+    const manager = new WhatsappManager({
+      dataDir, store, configStore, logger: silentLogger, createSession,
+      downloadMedia: async () => { downloadCalls += 1; return Buffer.from('DLIMG'); },
+    });
+    try {
+      queue.push(makeSessionFactory({ accountJid, name: 'Test Bot' }, s => s.resolveReady()));
+      await manager.start();
+      await tick();
+      assert.equal(manager.getAccount(botId).state, 'connected');
+      assert.equal(manager.listAccounts().length, 1);
+      assert.equal(sessions.length, 1);
+
+      // inbound message: stored, unread, never auto-read
+      sessions[0].state.opts.onMessage({
+        key: { remoteJid: chatJid, fromMe: false, id: 'IN1' },
+        message: { conversation: 'halo' }, messageTimestamp: nowSec, pushName: 'Alice', status: 1,
+      });
+      let chat = store.listChats(botId)[0];
+      assert.equal(chat.unreadCount, 1);
+      assert.equal(chat.name, 'Alice');
+      assert.equal(store.listMessages(botId, chatJid).messages[0].id, 'IN1');
+
+      // explicit mark read marks local and sends receipt
+      const readResult = await manager.markRead(botId, chatJid);
+      assert.equal(readResult.marked, 1);
+      assert.equal(store.listChats(botId)[0].unreadCount, 0);
+      const readCall = sessions[0].state.calls.find(call => call.type === 'read');
+      assert.equal(readCall.keys[0].id, 'IN1');
+
+      // empty messageIds must not mark anything read
+      sessions[0].state.opts.onMessage({
+        key: { remoteJid: chatJid, fromMe: false, id: 'IN2' },
+        message: { conversation: 'kedua' }, messageTimestamp: nowSec + 1, status: 1,
+      });
+      await manager.markRead(botId, chatJid, { messageIds: [] });
+      assert.equal(store.listChats(botId)[0].unreadCount, 1);
+      assert.equal(sessions[0].state.calls.filter(call => call.type === 'read').length, 1);
+
+      // send text with quote
+      const sent = await manager.sendText(botId, chatJid, { text: 'balas', replyTo: 'IN1' });
+      assert.equal(sent.messages.length, 1);
+      const sendCall = sessions[0].state.calls.find(call => call.type === 'send');
+      assert.deepEqual(sendCall.content, { text: 'balas' });
+      assert.equal(sendCall.options.quoted.key.id, 'IN1');
+      assert.equal(store.listChats(botId)[0].unreadCount, 1);
+
+      // send media caches file
+      const sentImage = await manager.sendMedia(botId, chatJid, {
+        kind: 'image', buffer: Buffer.from('PNGDATA'), mimetype: 'image/png', caption: 'foto',
+      });
+      assert.equal(sentImage.message.type, 'image');
+      assert.equal(sentImage.message.text, 'foto');
+      assert.equal(sentImage.message.media.downloaded, true);
+      const imageRow = store.getMessageRow(botId, chatJid, sentImage.id);
+      assert.equal(readFileSync(join(dataDir, imageRow.media_path), 'utf8'), 'PNGDATA');
+
+      // media download on demand, cached afterwards
+      sessions[0].state.opts.onMessage({
+        key: { remoteJid: chatJid, fromMe: false, id: 'IMGIN' },
+        message: { imageMessage: { mimetype: 'image/jpeg', caption: 'masuk', fileLength: '5' } },
+        messageTimestamp: nowSec + 2, status: 1,
+      });
+      const file = await manager.getMediaFile(botId, chatJid, 'IMGIN');
+      assert.equal(file.mimetype, 'image/jpeg');
+      assert.equal(readFileSync(file.path, 'utf8'), 'DLIMG');
+      assert.equal(downloadCalls, 1);
+      await manager.getMediaFile(botId, chatJid, 'IMGIN');
+      assert.equal(downloadCalls, 1);
+
+      // delete for me recomputes chat state
+      await manager.deleteMessageForMe(botId, chatJid, 'IN2');
+      assert.equal(store.listMessages(botId, chatJid, { limit: 50 }).messages.some(m => m.id === 'IN2'), false);
+
+      // reconnect swaps runtime
+      queue.push(makeSessionFactory({ accountJid, name: 'Test Bot' }, s => s.resolveReady()));
+      await manager.reconnectAccount(botId);
+      await tick();
+      assert.equal(sessions.length, 2);
+      assert.equal(sessions[0].state.closed, true);
+      assert.equal(manager.getAccount(botId).state, 'connected');
+
+      // remove logs out and cleans local data
+      await manager.removeAccount(botId);
+      assert.equal(configStore.list().length, 0);
+      assert.equal(sessions[1].state.loggedOut, true);
+      assert.equal(existsSync(join(dataDir, 'auth', '11111111-1111-4111-8111-111111111111')), false);
+      assert.equal(store.listAccounts().length, 0);
+    } finally {
+      await manager.close();
+    }
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('provisioning emits QR and registers a new account on link', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dpwa-provision-'));
+  const dataDir = join(root, 'data');
+  const store = new Store(join(dataDir, 'store.sqlite'));
+  const configStore = new WhatsappConfigStore(join(dataDir, 'config.json'));
+  const newJid = '628999999999@s.whatsapp.net';
+  try {
+    const queue = [];
+    const sessions = [];
+    const createSession = async (opts) => {
+      const factory = queue.shift();
+      if (!factory) throw new Error('unexpected createSession call');
+      const session = factory(opts);
+      sessions.push(session);
+      return session;
+    };
+    const manager = new WhatsappManager({
+      dataDir, store, configStore, logger: silentLogger, createSession, autoStart: false,
+    });
+    try {
+      await manager.start();
+      queue.push(makeSessionFactory({ accountJid: newJid, name: 'New Bot' }));
+      const attempt = manager.startProvision();
+      assert.equal(attempt.status, 'starting');
+      await tick();
+      assert.equal(sessions.length, 1);
+      sessions[0].state.opts.onQr('QRDATA1');
+      let status = manager.pollProvision(attempt.attemptId);
+      assert.equal(status.status, 'pending');
+      assert.equal(status.qrRevision, 1);
+      assert.equal(status.qrValue, 'QRDATA1');
+
+      queue.push(makeSessionFactory({ accountJid: newJid, name: 'New Bot' }, s => s.resolveReady()));
+      sessions[0].resolveReady({ accountJid: newJid, name: 'New Bot' });
+      await tick();
+      await tick();
+      status = manager.pollProvision(attempt.attemptId);
+      assert.equal(status.status, 'connected');
+      assert.equal(status.botId, deriveWhatsappBotId(newJid));
+      assert.equal(configStore.list().length, 1);
+      assert.equal(configStore.list()[0].accountJid, newJid);
+      assert.equal(manager.listAccounts().length, 1);
+      assert.equal(manager.getAccount(deriveWhatsappBotId(newJid)).state, 'connected');
+      assert.equal(sessions[0].state.closed, true);
+
+      // second attempt can be cancelled
+      queue.push(makeSessionFactory({ accountJid: '628888888888@s.whatsapp.net', name: 'Other Bot' }));
+      const second = manager.startProvision();
+      await tick();
+      assert.equal(sessions.length, 3);
+      const cancelled = await manager.cancelProvision(second.attemptId);
+      assert.equal(cancelled.status, 'cancelled');
+      assert.equal(sessions[2].state.closed, true);
+    } finally {
+      await manager.close();
+    }
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

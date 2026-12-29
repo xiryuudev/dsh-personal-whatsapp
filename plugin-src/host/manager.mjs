@@ -1,0 +1,1014 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
+
+import { downloadMediaMessage, jidNormalizedUser } from '@whiskeysockets/baileys';
+
+import { createWhatsappWebSession } from '../../src/channels/whatsapp/whatsapp-web-session.mjs';
+import { deriveWhatsappBotId, maskWhatsappAccount } from '../../src/channels/whatsapp/config-store.mjs';
+import { markdownToWhatsapp } from '../../src/channels/whatsapp/whatsapp-markdown.mjs';
+import { AppError, badRequest, notFound, upstream } from './errors.mjs';
+import { extensionForMime, normalizeMessage, parseRawMessage, quotedForRow, splitMessageText } from './normalize.mjs';
+
+const RECONNECT_DELAYS_MS = [1_000, 3_000, 5_000, 10_000, 30_000, 60_000];
+const SEND_TIMEOUT_MS = 60_000;
+const MEDIA_DOWNLOAD_TIMEOUT_MS = 90_000;
+const PROVISION_TTL_MS = 60_000;
+const PROVISION_POLL_MS = 2_000;
+const MEDIA_TYPES = new Set(['image', 'video', 'audio', 'document', 'sticker']);
+const JID_PATTERN = /^[A-Za-z0-9._:@-]{3,128}$/;
+const MESSAGE_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(upstream(message ?? 'WhatsApp operation timed out', 'timeout', 504)), ms);
+  });
+  return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer));
+}
+
+function safeSegment(value, fallback = 'item') {
+  const text = String(value ?? '').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
+  return text || fallback;
+}
+
+function safeFileName(value, fallback = 'document') {
+  const text = String(value ?? '').replace(/[\\/\0\r\n]/g, '_').trim().slice(0, 160);
+  return text || fallback;
+}
+
+function hardenDir(path) {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  try { chmodSync(path, 0o700); } catch { /* ignore */ }
+}
+
+function removeDir(path) {
+  try { rmSync(path, { recursive: true, force: true }); } catch { /* ignore */ }
+}
+
+function publicAccountError(error) {
+  const code = typeof error?.code === 'string' ? error.code : 'connection-error';
+  switch (code) {
+    case 'logged-out':
+      return 'Perangkat tertaut telah dihapus dari ponsel; tautkan ulang dengan QR.';
+    case 'version-rejected':
+      return 'Versi WhatsApp Web ditolak (405); coba reconnect.';
+    case 'connection-closed':
+      return 'Koneksi WhatsApp Web tertutup.';
+    case 'relink-required':
+      return 'Sesi perlu ditautkan ulang dengan QR.';
+    default:
+      return (error?.message || 'Koneksi WhatsApp gagal').slice(0, 300);
+  }
+}
+
+function isInsideDir(parent, child) {
+  const root = resolve(parent) + sep;
+  const target = resolve(child);
+  return target.startsWith(root);
+}
+
+export class WhatsappManager {
+  #dataDir;
+  #authRoot;
+  #mediaRoot;
+  #store;
+  #configStore;
+  #logger;
+  #autoStart;
+  #createSession;
+  #downloadMedia;
+  #runtimes = new Map();
+  #provisionAttempt = null;
+  #provisionInterval = null;
+  #closed = false;
+  #generation = 0;
+
+  constructor({
+    dataDir,
+    store,
+    configStore,
+    logger = console,
+    autoStart = true,
+    createSession = createWhatsappWebSession,
+    downloadMedia = downloadMediaMessage,
+  }) {
+    if (!dataDir || !store || !configStore) {
+      throw new TypeError('WhatsappManager requires dataDir, store and configStore');
+    }
+    this.#dataDir = resolve(dataDir);
+    this.#authRoot = join(this.#dataDir, 'auth');
+    this.#mediaRoot = join(this.#dataDir, 'media');
+    this.#store = store;
+    this.#configStore = configStore;
+    this.#logger = logger;
+    this.#autoStart = autoStart !== false;
+    this.#createSession = createSession;
+    this.#downloadMedia = downloadMedia;
+    hardenDir(this.#authRoot);
+    hardenDir(this.#mediaRoot);
+  }
+
+  async start() {
+    await this.#configStore.load();
+    if (!this.#autoStart) return;
+    const bots = this.#configStore.list();
+    await Promise.allSettled(bots.map(bot => this.startAccount(bot.botId).catch((error) => {
+      this.#logger.warn?.(`[personal-whatsapp] failed to start ${bot.botId}: ${error?.message ?? error}`);
+    })));
+  }
+
+  async close() {
+    this.#closed = true;
+    if (this.#provisionInterval) {
+      clearInterval(this.#provisionInterval);
+      this.#provisionInterval = null;
+    }
+    const attempt = this.#provisionAttempt;
+    if (attempt) {
+      attempt.closed = true;
+      try { await attempt.session?.close?.(); } catch { /* ignore */ }
+      attempt.session = null;
+    }
+    await Promise.allSettled([...this.#runtimes.keys()].map(botId => this.#stopRuntime(botId)));
+  }
+
+  // ---------------- status & accounts ----------------
+
+  accountStatus(bot) {
+    const rt = this.#runtimes.get(bot.botId);
+    const state = rt?.status ?? 'offline';
+    return {
+      botId: bot.botId,
+      name: bot.name || maskWhatsappAccount(bot.accountJid),
+      accountJid: bot.accountJid,
+      accountMasked: maskWhatsappAccount(bot.accountJid),
+      createdAt: bot.createdAt ?? null,
+      connectedAt: rt?.connectedAt ?? bot.connectedAt ?? null,
+      connected: rt?.connected === true,
+      state,
+      qrValue: rt?.qrValue ?? null,
+      qrRevision: rt?.qrRevision ?? 0,
+      error: rt?.error ? { code: rt.errorCode ?? 'connection-error', message: rt.error } : null,
+      stats: {
+        messagesReceived: rt?.stats?.messagesReceived ?? 0,
+        messagesSent: rt?.stats?.messagesSent ?? 0,
+      },
+      accessPolicy: {
+        accessMode: bot.accessMode ?? 'open',
+        allowedNumbers: bot.allowedNumbers ?? [],
+      },
+    };
+  }
+
+  listAccounts() {
+    return this.#configStore.list().map(bot => this.accountStatus(bot));
+  }
+
+  getAccount(botId) {
+    const bot = this.#configStore.get(botId);
+    if (!bot) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    return this.accountStatus(bot);
+  }
+
+  async reconnectAccount(botId) {
+    if (this.#closed) throw upstream('Plugin sedang ditutup', 'shutting-down', 503);
+    const bot = this.#configStore.get(botId);
+    if (!bot) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    await this.#stopRuntime(botId);
+    await this.startAccount(botId);
+    return this.getAccount(botId);
+  }
+
+  async removeAccount(botId) {
+    const bot = this.#configStore.get(botId);
+    if (!bot) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const rt = this.#runtimes.get(botId);
+    if (rt) {
+      rt.closing = true;
+      if (rt.reconnectTimer) clearTimeout(rt.reconnectTimer);
+      try { await rt.session?.logout?.(); } catch { /* ignore */ }
+      try { await rt.session?.close?.(); } catch { /* ignore */ }
+      this.#runtimes.delete(botId);
+    }
+    await this.#configStore.remove(botId);
+    removeDir(join(this.#authRoot, bot.authDirectory));
+    removeDir(join(this.#mediaRoot, botId));
+    this.#store.deleteAccount(botId);
+    return { ok: true, botId };
+  }
+
+  // ---------------- runtime lifecycle ----------------
+
+  async startAccount(botId) {
+    if (this.#closed) throw upstream('Plugin sedang ditutup', 'shutting-down', 503);
+    const bot = this.#configStore.get(botId);
+    if (!bot) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const existing = this.#runtimes.get(botId);
+    if (existing && !existing.closing) return this.accountStatus(bot);
+
+    const authDir = join(this.#authRoot, bot.authDirectory);
+    hardenDir(authDir);
+    const generation = ++this.#generation;
+    const abort = new AbortController();
+    const rt = {
+      botId,
+      generation,
+      status: 'connecting',
+      connected: false,
+      qrValue: null,
+      qrRevision: 0,
+      error: null,
+      errorCode: null,
+      startedAt: Date.now(),
+      connectedAt: null,
+      identity: null,
+      session: null,
+      abort,
+      closing: false,
+      reconnectAttempts: 0,
+      reconnectTimer: null,
+      stats: { messagesReceived: 0, messagesSent: 0 },
+    };
+    this.#runtimes.set(botId, rt);
+
+    let session;
+    try {
+      session = await this.#createSession({
+        authDir,
+        signal: abort.signal,
+        logger: this.#logger,
+        onQr: (qrValue) => {
+          if (rt.closing || this.#runtimes.get(botId) !== rt) return;
+          rt.qrValue = qrValue;
+          rt.qrRevision += 1;
+          rt.status = 'qr';
+        },
+        onMessage: (raw) => {
+          if (rt.closing) return;
+          try {
+            this.#handleIncoming(botId, rt, raw);
+          } catch (error) {
+            this.#logger.warn?.(`[personal-whatsapp] failed to store inbound message: ${error?.message ?? error}`);
+          }
+        },
+        onDisconnect: (info) => this.#handleDisconnect(botId, rt, info),
+      });
+    } catch (error) {
+      if (this.#runtimes.get(botId) === rt) {
+        rt.status = 'error';
+        rt.error = publicAccountError(error);
+        rt.errorCode = error?.code ?? 'connection-error';
+      }
+      throw error;
+    }
+    if (rt.closing || this.#runtimes.get(botId) !== rt) {
+      try { await session.close(); } catch { /* ignore */ }
+      return this.getAccount(botId);
+    }
+    rt.session = session;
+    this.#attachSocket(botId, rt, session);
+    session.ready.then(
+      identity => this.#onReady(botId, rt, session, identity),
+      error => this.#onReadyError(botId, rt, error),
+    );
+    return this.getAccount(botId);
+  }
+
+  async #stopRuntime(botId) {
+    const rt = this.#runtimes.get(botId);
+    if (!rt) return;
+    rt.closing = true;
+    if (rt.reconnectTimer) {
+      clearTimeout(rt.reconnectTimer);
+      rt.reconnectTimer = null;
+    }
+    try { rt.abort?.abort?.(); } catch { /* ignore */ }
+    try { await rt.session?.close?.(); } catch { /* ignore */ }
+    if (this.#runtimes.get(botId) === rt) this.#runtimes.delete(botId);
+  }
+
+  #attachSocket(botId, rt, session) {
+    const sock = session.socket;
+    if (!sock?.ev) return;
+    const guard = (event, handler) => {
+      sock.ev.on(event, (...args) => {
+        if (rt.closing || this.#closed) return;
+        try { handler(...args); } catch (error) {
+          this.#logger.warn?.(`[personal-whatsapp] ${event} handler failed: ${error?.message ?? error}`);
+        }
+      });
+    };
+    const upsertContacts = (contacts) => {
+      if (!Array.isArray(contacts)) return;
+      for (const contact of contacts) {
+        if (!contact?.id) continue;
+        const name = contact.name || contact.verifiedName || '';
+        const notify = contact.notify || '';
+        if (!name && !notify) continue;
+        this.#store.upsertContact(botId, contact.id, { name, notifyName: notify });
+        if (name) this.#store.setChatName(botId, contact.id, name);
+      }
+    };
+    guard('contacts.upsert', upsertContacts);
+    guard('contacts.update', upsertContacts);
+    const upsertGroups = (groups) => {
+      if (!Array.isArray(groups)) return;
+      for (const group of groups) {
+        if (!group?.id) continue;
+        this.#store.upsertGroup(botId, group.id, {
+          subject: group.subject ?? '',
+          description: group.desc ?? '',
+          participants: Array.isArray(group.participants) ? group.participants.length : 0,
+        });
+      }
+    };
+    guard('groups.upsert', upsertGroups);
+    guard('groups.update', upsertGroups);
+  }
+
+  async #onReady(botId, rt, session, identity) {
+    if (rt.closing || this.#closed || this.#runtimes.get(botId) !== rt) return;
+    rt.connected = true;
+    rt.status = 'connected';
+    rt.qrValue = null;
+    rt.error = null;
+    rt.errorCode = null;
+    rt.connectedAt = new Date().toISOString();
+    rt.reconnectAttempts = 0;
+    rt.identity = identity;
+    const bot = this.#configStore.get(botId);
+    if (bot) {
+      try {
+        await this.#configStore.save({ ...bot, connectedAt: rt.connectedAt });
+        this.#store.upsertAccount({
+          botId,
+          name: bot.name,
+          accountJid: bot.accountJid,
+          authDirectory: bot.authDirectory,
+          createdAt: bot.createdAt,
+          connectedAt: rt.connectedAt,
+        });
+      } catch (error) {
+        this.#logger.warn?.(`[personal-whatsapp] failed to persist connectedAt: ${error?.message ?? error}`);
+      }
+    }
+    const sock = session.socket;
+    if (typeof sock?.groupFetchAllParticipating === 'function') {
+      void Promise.resolve(sock.groupFetchAllParticipating()).then((all) => {
+        if (rt.closing || this.#closed) return;
+        for (const group of Object.values(all ?? {})) {
+          if (!group?.id) continue;
+          this.#store.upsertGroup(botId, group.id, {
+            subject: group.subject ?? '',
+            description: group.desc ?? '',
+            participants: Array.isArray(group.participants) ? group.participants.length : 0,
+          });
+        }
+      }).catch(() => undefined);
+    }
+  }
+
+  #onReadyError(botId, rt, error) {
+    if (rt.closing || this.#closed || this.#runtimes.get(botId) !== rt) return;
+    rt.connected = false;
+    rt.error = publicAccountError(error);
+    rt.errorCode = error?.code === 'logged-out' ? 'logged-out' : (error?.code ?? 'connection-error');
+    if (error?.code === 'logged-out') {
+      rt.status = 'logged-out';
+      rt.qrValue = null;
+      return;
+    }
+    rt.status = 'error';
+    this.#scheduleReconnect(botId, rt);
+  }
+
+  #handleDisconnect(botId, rt, { error, loggedOut } = {}) {
+    if (rt.closing || this.#closed || this.#runtimes.get(botId) !== rt) return;
+    rt.connected = false;
+    rt.error = publicAccountError(error ?? Object.assign(new Error('Disconnected'), { code: 'connection-closed' }));
+    rt.errorCode = loggedOut ? 'logged-out' : (error?.code ?? 'connection-closed');
+    if (loggedOut) {
+      rt.status = 'logged-out';
+      rt.qrValue = null;
+      return;
+    }
+    rt.status = 'error';
+    this.#scheduleReconnect(botId, rt);
+  }
+
+  #scheduleReconnect(botId, rt) {
+    if (rt.closing || this.#closed || rt.reconnectTimer) return;
+    const delay = RECONNECT_DELAYS_MS[Math.min(rt.reconnectAttempts, RECONNECT_DELAYS_MS.length - 1)];
+    rt.reconnectAttempts += 1;
+    rt.status = 'reconnecting';
+    rt.reconnectTimer = setTimeout(() => {
+      rt.reconnectTimer = null;
+      if (this.#closed || rt.closing || this.#runtimes.get(botId) !== rt) return;
+      void (async () => {
+        await this.#stopRuntime(botId);
+        if (this.#closed) return;
+        try {
+          await this.startAccount(botId);
+        } catch (error) {
+          this.#logger.warn?.(`[personal-whatsapp] reconnect ${botId} failed: ${error?.message ?? error}`);
+          const current = this.#runtimes.get(botId);
+          if (current && !current.closing) this.#onReadyError(botId, current, error);
+        }
+      })();
+    }, delay);
+    rt.reconnectTimer.unref?.();
+  }
+
+  #handleIncoming(botId, rt, raw) {
+    const bot = this.#configStore.get(botId);
+    const accountJid = rt.identity?.accountJid ?? bot?.accountJid ?? '';
+    const msg = normalizeMessage(raw, { botId, accountJid });
+    if (!msg) return;
+    const group = msg.chatKind === 'group';
+    let chatName = '';
+    if (!group && !msg.fromMe && msg.senderName) {
+      chatName = msg.senderName;
+      this.#store.upsertContact(botId, msg.chatJid, { notifyName: msg.senderName });
+    }
+    if (group && !msg.fromMe && msg.senderName) {
+      this.#store.upsertContact(botId, msg.senderId, { notifyName: msg.senderName });
+    }
+    const inserted = this.#store.recordMessage({ ...msg, chatName });
+    if (inserted && !msg.fromMe) rt.stats.messagesReceived += 1;
+    if (group && !this.#store.getGroup(botId, msg.chatJid)) {
+      void this.#refreshGroupMeta(botId, rt, msg.chatJid);
+    }
+  }
+
+  async #refreshGroupMeta(botId, rt, jid) {
+    const sock = rt.session?.socket;
+    if (typeof sock?.groupMetadata !== 'function') return;
+    try {
+      const meta = await withTimeout(sock.groupMetadata(jid), 15_000, 'group metadata timeout');
+      if (meta?.id) {
+        this.#store.upsertGroup(botId, meta.id, {
+          subject: meta.subject ?? '',
+          description: meta.desc ?? '',
+          participants: Array.isArray(meta.participants) ? meta.participants.length : 0,
+        });
+        if (meta.subject) this.#store.setChatName(botId, meta.id, meta.subject);
+      }
+    } catch {
+      // best effort
+    }
+  }
+
+  // ---------------- messaging ----------------
+
+  #requireConnected(botId) {
+    const bot = this.#configStore.get(botId);
+    if (!bot) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const rt = this.#runtimes.get(botId);
+    if (!rt || rt.connected !== true || rt.status !== 'connected' || !rt.session?.socket) {
+      throw new AppError(503, 'account-not-connected', 'Akun WhatsApp belum terhubung');
+    }
+    return { bot, rt, sock: rt.session.socket };
+  }
+
+  #quoteFor(botId, chatJid, replyTo) {
+    if (!replyTo) return undefined;
+    if (typeof replyTo !== 'string' || !MESSAGE_ID_PATTERN.test(replyTo)) {
+      throw badRequest('replyTo harus berupa message id yang valid');
+    }
+    const row = this.#store.getMessageRow(botId, chatJid, replyTo);
+    if (!row) throw notFound('Pesan yang dibalas tidak ditemukan', 'unknown-message');
+    return quotedForRow(row);
+  }
+
+  async #storeSent(botId, rt, chatJid, result, fallback = {}) {
+    const bot = this.#configStore.get(botId);
+    const accountJid = rt.identity?.accountJid ?? bot?.accountJid ?? '';
+    const fallbackTimestamp = Date.now();
+    let row = null;
+    if (result && result.key) {
+      try {
+        row = normalizeMessage(result, { botId, accountJid, fallbackTimestamp });
+      } catch {
+        row = null;
+      }
+    }
+    if (!row) {
+      const id = result?.key?.id ?? randomBytes(10).toString('hex').toUpperCase();
+      row = {
+        botId,
+        chatJid,
+        chatKind: chatJid.endsWith('@g.us') ? 'group' : 'direct',
+        id,
+        fromMe: true,
+        senderId: accountJid,
+        senderName: '',
+        timestamp: fallbackTimestamp,
+        receivedAt: fallbackTimestamp,
+        type: fallback.type ?? 'text',
+        text: fallback.text ?? '',
+        mediaMimetype: fallback.mimetype ?? null,
+        mediaSize: fallback.size ?? null,
+        mediaName: fallback.name ?? null,
+        mediaDuration: fallback.duration ?? null,
+        mediaPtt: fallback.ptt === true,
+        mediaDownloaded: false,
+        mediaPath: null,
+        mediaError: null,
+        replyToId: fallback.replyTo ?? null,
+        replyToSender: null,
+        replyToText: null,
+        raw: result ? JSON.stringify(result) : null,
+        isRead: true,
+        imported: false,
+      };
+    }
+    row.fromMe = true;
+    row.isRead = true;
+    row.receivedAt = fallbackTimestamp;
+    if (fallback.type) row.type = fallback.type;
+    if (fallback.text !== undefined) row.text = fallback.text;
+    if (fallback.mimetype) row.mediaMimetype = fallback.mimetype;
+    if (fallback.size !== undefined) row.mediaSize = fallback.size;
+    if (fallback.name !== undefined) row.mediaName = fallback.name;
+    if (fallback.duration !== undefined) row.mediaDuration = fallback.duration;
+    if (fallback.ptt !== undefined) row.mediaPtt = fallback.ptt === true;
+    if (fallback.replyTo) row.replyToId = fallback.replyTo;
+    if (fallback.mediaPath) {
+      row.mediaPath = fallback.mediaPath;
+      row.mediaDownloaded = true;
+    }
+    this.#store.recordMessage(row);
+    rt.stats.messagesSent += 1;
+    return this.#store.getMessage(botId, chatJid, row.id);
+  }
+
+  async sendText(botId, chatJid, { text, replyTo = null, format = 'plain' } = {}) {
+    if (typeof text !== 'string' || !text.trim()) throw badRequest('Teks pesan tidak boleh kosong', 'empty-text');
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    if (format !== 'plain' && format !== 'markdown') throw badRequest('format harus plain atau markdown');
+    const { rt, sock } = this.#requireConnected(botId);
+    const quoted = this.#quoteFor(botId, chatJid, replyTo);
+    const prepared = format === 'markdown' ? markdownToWhatsapp(text) : text;
+    const chunks = splitMessageText(prepared, 4000);
+    const messages = [];
+    for (const [index, chunk] of chunks.entries()) {
+      const options = index === 0 && quoted ? { quoted } : {};
+      const pending = sock.sendMessage(chatJid, { text: chunk }, options);
+      const result = await withTimeout(pending, SEND_TIMEOUT_MS, 'Pengiriman pesan ke WhatsApp timeout');
+      const stored = await this.#storeSent(botId, rt, chatJid, result, {
+        type: 'text',
+        text: chunk,
+        ...(index === 0 && replyTo ? { replyTo } : {}),
+      });
+      if (stored) messages.push(stored);
+    }
+    return { messages, ids: messages.map(message => message.id) };
+  }
+
+  async sendMedia(botId, chatJid, {
+    kind, buffer, mimetype = '', fileName = '', caption = '', replyTo = null, ptt = false,
+  } = {}) {
+    if (!MEDIA_TYPES.has(kind)) throw badRequest('kind media tidak didukung');
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw badRequest('Data media kosong');
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    const { rt, sock } = this.#requireConnected(botId);
+    const quoted = this.#quoteFor(botId, chatJid, replyTo);
+    const captionText = typeof caption === 'string' ? caption : '';
+    const name = safeFileName(fileName, `${kind}${extensionForMime(mimetype)}`);
+    const cleanMime = typeof mimetype === 'string' && mimetype.trim()
+      ? mimetype.trim().split(';')[0]
+      : (kind === 'image' ? 'image/jpeg' : kind === 'video' ? 'video/mp4'
+        : kind === 'audio' ? 'audio/ogg' : kind === 'sticker' ? 'image/webp' : 'application/octet-stream');
+    let content;
+    switch (kind) {
+      case 'image':
+        content = { image: buffer, mimetype: cleanMime, ...(captionText ? { caption: captionText } : {}) };
+        break;
+      case 'video':
+        content = { video: buffer, mimetype: cleanMime, ...(captionText ? { caption: captionText } : {}) };
+        break;
+      case 'audio':
+        content = { audio: buffer, mimetype: cleanMime, ptt: ptt === true };
+        break;
+      case 'sticker':
+        content = { sticker: buffer };
+        break;
+      default:
+        content = {
+          document: buffer,
+          mimetype: cleanMime,
+          fileName: name,
+          ...(captionText ? { caption: captionText } : {}),
+        };
+    }
+    const options = { mediaUploadTimeoutMs: 120_000, ...(quoted ? { quoted } : {}) };
+    const pending = sock.sendMessage(chatJid, content, options);
+    const result = await withTimeout(pending, 120_000, 'Pengiriman media ke WhatsApp timeout');
+    const messageId = result?.key?.id ?? randomBytes(10).toString('hex').toUpperCase();
+    const ext = kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'sticker'
+      ? extensionForMime(cleanMime) : extensionForMime(cleanMime, name);
+    const folder = join(this.#mediaRoot, botId, safeSegment(chatJid, 'chat'));
+    hardenDir(dirname(folder));
+    const absPath = join(folder, `${safeSegment(messageId, 'media')}${ext}`);
+    let mediaPath = null;
+    try {
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      writeFileSync(absPath, buffer, { mode: 0o600 });
+      mediaPath = absPath.slice(this.#dataDir.length + 1).split(sep).join('/');
+    } catch (error) {
+      this.#logger.warn?.(`[personal-whatsapp] failed to cache sent media: ${error?.message ?? error}`);
+    }
+    const stored = await this.#storeSent(botId, rt, chatJid, result, {
+      type: kind,
+      text: kind === 'audio' || kind === 'sticker' ? '' : captionText,
+      mimetype: cleanMime,
+      size: buffer.length,
+      name: kind === 'document' ? name : (kind === 'image' || kind === 'video' ? null : null),
+      ptt: kind === 'audio' ? ptt === true : false,
+      replyTo,
+      mediaPath,
+    });
+    return { message: stored, id: messageId };
+  }
+
+  async markRead(botId, chatJid, { messageIds = null } = {}) {
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    if (messageIds !== null && (!Array.isArray(messageIds) || messageIds.some(id => typeof id !== 'string'))) {
+      throw badRequest('messageIds harus array string');
+    }
+    const rows = this.#store.unreadMessageRows(botId, chatJid, messageIds);
+    const rt = this.#runtimes.get(botId);
+    if (rt?.connected && rt.session?.socket && rows.length > 0) {
+      const keys = rows.map((row) => {
+        const raw = parseRawMessage(row.raw);
+        if (raw?.key) return raw.key;
+        const key = { remoteJid: chatJid, fromMe: false, id: row.id };
+        if (chatJid.endsWith('@g.us') && row.sender_id) key.participant = row.sender_id;
+        return key;
+      });
+      try {
+        await withTimeout(rt.session.socket.readMessages(keys), 15_000, 'Gagal mengirim tanda baca');
+      } catch (error) {
+        if (error instanceof AppError) throw error;
+        throw upstream('Gagal mengirim tanda baca ke WhatsApp', 'read-receipt-failed');
+      }
+    }
+    this.#store.markChatRead(botId, chatJid, messageIds);
+    return { marked: rows.length, chat: this.#store.getChat(botId, chatJid) };
+  }
+
+  async setTyping(botId, chatJid, state = 'paused') {
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    if (!['composing', 'paused', 'available', 'unavailable'].includes(state)) {
+      throw badRequest('state presence tidak valid');
+    }
+    const { sock } = this.#requireConnected(botId);
+    try {
+      await withTimeout(sock.sendPresenceUpdate(state, chatJid), 10_000, 'Gagal mengirim status mengetik');
+      return { ok: true, state };
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw upstream('Gagal mengirim status menunggu ke WhatsApp', 'presence-failed');
+    }
+  }
+
+  async deleteMessageForMe(botId, chatJid, messageId) {
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    if (!MESSAGE_ID_PATTERN.test(messageId)) throw badRequest('messageId tidak valid');
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const row = this.#store.getMessageRow(botId, chatJid, messageId);
+    if (!row) throw notFound('Pesan tidak ditemukan', 'unknown-message');
+    this.#store.deleteMessageForMe(botId, chatJid, messageId);
+    return { ok: true, messageId, chat: this.#store.getChat(botId, chatJid) };
+  }
+
+  // ---------------- media ----------------
+
+  async getMediaFile(botId, chatJid, messageId) {
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    if (!MESSAGE_ID_PATTERN.test(messageId)) throw badRequest('messageId tidak valid');
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const row = this.#store.getMessageRow(botId, chatJid, messageId);
+    if (!row || row.deleted === 1) throw notFound('Pesan tidak ditemukan', 'unknown-message');
+    if (!MEDIA_TYPES.has(row.type)) throw badRequest('Pesan ini bukan media');
+    const mimetype = row.media_mimetype || 'application/octet-stream';
+    const downloadName = safeFileName(row.media_name, `${row.type}${extensionForMime(mimetype)}`);
+    if (row.media_path) {
+      const absolute = resolve(this.#dataDir, row.media_path);
+      if (isInsideDir(this.#mediaRoot, absolute) && existsSync(absolute) && statSync(absolute).size >= 0) {
+        return {
+          path: absolute,
+          mimetype,
+          name: downloadName,
+          size: statSync(absolute).size,
+          inline: row.type === 'image' || row.type === 'video' || row.type === 'audio' || row.type === 'sticker',
+        };
+      }
+    }
+    const raw = parseRawMessage(row.raw);
+    if (!raw) {
+      this.#store.updateMedia(botId, chatJid, messageId, { error: 'media-unavailable' });
+      throw new AppError(410, 'media-unavailable', 'Media tidak tersedia (riwayat lama tanpa file)');
+    }
+    const rt = this.#runtimes.get(botId);
+    if (!rt?.connected || !rt.session?.socket) {
+      throw new AppError(503, 'account-not-connected', 'Akun WhatsApp belum terhubung untuk mengunduh media');
+    }
+    let buffer;
+    try {
+      const sock = rt.session.socket;
+      const download = this.#downloadMedia(
+        { key: raw.key, message: raw.message },
+        'buffer',
+        {},
+        {
+          logger: this.#logger,
+          reuploadRequest: (message) => sock.updateMediaMessage(message),
+        },
+      );
+      buffer = await withTimeout(download, MEDIA_DOWNLOAD_TIMEOUT_MS, 'Unduhan media timeout');
+    } catch (error) {
+      this.#store.updateMedia(botId, chatJid, messageId, { error: (error?.message ?? 'download failed').slice(0, 200) });
+      if (error instanceof AppError) throw error;
+      throw new AppError(410, 'media-unavailable', 'Media gagal diunduh; kemungkinan sudah kedaluwarsa di server WhatsApp');
+    }
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      throw new AppError(410, 'media-unavailable', 'Media kosong atau tidak tersedia');
+    }
+    const ext = extensionForMime(mimetype, row.media_name ?? '');
+    const folder = join(this.#mediaRoot, botId, safeSegment(chatJid, 'chat'));
+    hardenDir(folder);
+    const absolute = join(folder, `${safeSegment(messageId, 'media')}${ext}`);
+    writeFileSync(absolute, buffer, { mode: 0o600 });
+    const relative = absolute.slice(this.#dataDir.length + 1).split(sep).join('/');
+    this.#store.updateMedia(botId, chatJid, messageId, {
+      path: relative,
+      size: buffer.length,
+      downloaded: true,
+      error: null,
+    });
+    return {
+      path: absolute,
+      mimetype,
+      name: downloadName,
+      size: buffer.length,
+      inline: row.type === 'image' || row.type === 'video' || row.type === 'audio' || row.type === 'sticker',
+    };
+  }
+
+  // ---------------- provisioning ----------------
+
+  #publicAttempt(attempt) {
+    if (!attempt) return null;
+    return {
+      attemptId: attempt.id,
+      status: attempt.status,
+      createdAt: attempt.createdAt,
+      expiresAt: attempt.expiresAt,
+      pollIntervalMs: 1000,
+      qrRevision: attempt.qrRevision,
+      qrValue: attempt.qrValue,
+      botId: attempt.botId ?? null,
+      error: attempt.error ?? null,
+    };
+  }
+
+  startProvision() {
+    if (this.#closed) throw upstream('Plugin sedang ditutup', 'shutting-down', 503);
+    const current = this.#provisionAttempt;
+    if (current && ['starting', 'pending', 'connecting'].includes(current.status)) {
+      return this.#publicAttempt(current);
+    }
+    if (current) this.#cleanupAttempt(current);
+    const authDirectory = randomUUID();
+    const authDir = join(this.#authRoot, authDirectory);
+    hardenDir(authDir);
+    const now = Date.now();
+    const attempt = {
+      id: randomBytes(12).toString('hex'),
+      authDirectory,
+      status: 'starting',
+      createdAt: now,
+      expiresAt: now + PROVISION_TTL_MS,
+      qrValue: null,
+      qrRevision: 0,
+      botId: null,
+      error: null,
+      session: null,
+      abort: new AbortController(),
+      closed: false,
+    };
+    this.#provisionAttempt = attempt;
+    if (!this.#provisionInterval) {
+      this.#provisionInterval = setInterval(() => this.#checkProvisionExpiry(), PROVISION_POLL_MS);
+      this.#provisionInterval.unref?.();
+    }
+    void this.#launchProvision(attempt);
+    return this.#publicAttempt(attempt);
+  }
+
+  #activeAttempt() {
+    const attempt = this.#provisionAttempt;
+    return attempt && ['starting', 'pending', 'connecting'].includes(attempt.status) ? attempt : null;
+  }
+
+  currentProvisioning() {
+    const attempt = this.#activeAttempt();
+    return attempt ? this.#publicAttempt(attempt) : null;
+  }
+
+  #checkProvisionExpiry() {
+    const attempt = this.#activeAttempt();
+    if (!attempt) {
+      if (this.#provisionInterval) {
+        clearInterval(this.#provisionInterval);
+        this.#provisionInterval = null;
+      }
+      return;
+    }
+    if (Date.now() > attempt.expiresAt) {
+      this.#failProvision(attempt, Object.assign(new Error('QR expired'), { code: 'qr-expired' }));
+    }
+  }
+
+  async #launchProvision(attempt) {
+    const authDir = join(this.#authRoot, attempt.authDirectory);
+    try {
+      const session = await this.#createSession({
+        authDir,
+        signal: attempt.abort.signal,
+        logger: this.#logger,
+        onQr: (qrValue) => {
+          if (attempt.closed || this.#provisionAttempt !== attempt) return;
+          attempt.qrValue = qrValue;
+          attempt.qrRevision += 1;
+          attempt.status = 'pending';
+          attempt.expiresAt = Date.now() + PROVISION_TTL_MS;
+        },
+        onMessage: () => {},
+        onDisconnect: () => {},
+      });
+      if (attempt.closed || this.#provisionAttempt !== attempt) {
+        try { await session.close(); } catch { /* ignore */ }
+        return;
+      }
+      attempt.session = session;
+      session.ready.then(
+        identity => this.#finishProvision(attempt, session, identity),
+        error => this.#failProvision(attempt, error),
+      );
+    } catch (error) {
+      this.#failProvision(attempt, error);
+    }
+  }
+
+  async #finishProvision(attempt, session, identity) {
+    if (attempt.closed || this.#provisionAttempt !== attempt) return;
+    attempt.status = 'connecting';
+    let botId;
+    try {
+      const existing = this.#configStore.list().find(bot => bot.accountJid === identity.accountJid);
+      if (existing) {
+        this.#failProvision(attempt, Object.assign(new Error('account exists'), { code: 'account-exists' }));
+        return;
+      }
+      botId = deriveWhatsappBotId(identity.accountJid);
+      const nowIso = new Date().toISOString();
+      const bot = {
+        botId,
+        accountJid: identity.accountJid,
+        authDirectory: attempt.authDirectory,
+        name: identity.name || `WhatsApp ${maskWhatsappAccount(identity.accountJid)}`,
+        createdAt: nowIso,
+        connectedAt: nowIso,
+        accessMode: 'open',
+        allowedNumbers: [],
+      };
+      await this.#configStore.save(bot);
+      this.#store.upsertAccount({
+        botId,
+        name: bot.name,
+        accountJid: bot.accountJid,
+        authDirectory: bot.authDirectory,
+        createdAt: nowIso,
+        connectedAt: nowIso,
+      });
+      attempt.status = 'connected';
+      attempt.botId = botId;
+      attempt.expiresAt = Date.now();
+      attempt.qrValue = null;
+      attempt.closed = true;
+      try { await session.close(); } catch { /* ignore */ }
+      attempt.session = null;
+      await this.startAccount(botId).catch((error) => {
+        this.#logger.warn?.(`[personal-whatsapp] started provisioned account with error: ${error?.message ?? error}`);
+      });
+    } catch (error) {
+      this.#failProvision(attempt, error);
+    }
+  }
+
+  #failProvision(attempt, error) {
+    if (!attempt || attempt.closed) return;
+    attempt.closed = true;
+    attempt.status = 'failed';
+    const code = error?.code === 'account-exists' ? 'account-exists'
+      : error?.code === 'qr-expired' ? 'qr-expired' : 'provision-failed';
+    attempt.error = {
+      code,
+      message: code === 'account-exists'
+        ? 'Nomor ini sudah terdaftar di plugin.'
+        : code === 'qr-expired'
+          ? 'QR kedaluwarsa; mulai ulang proses tambah akun.'
+          : 'Gagal menautkan perangkat. Coba mulai ulang QR.',
+    };
+    attempt.qrValue = null;
+    const session = attempt.session;
+    attempt.session = null;
+    try { attempt.abort?.abort?.(); } catch { /* ignore */ }
+    if (session) { try { void session.close?.(); } catch { /* ignore */ } }
+    removeDir(join(this.#authRoot, attempt.authDirectory));
+  }
+
+  #cleanupAttempt(attempt) {
+    if (!attempt) return;
+    attempt.closed = true;
+    attempt.qrValue = null;
+    try { attempt.abort?.abort?.(); } catch { /* ignore */ }
+    const session = attempt.session;
+    attempt.session = null;
+    if (session) { try { void session.close?.(); } catch { /* ignore */ } }
+    if (!attempt.botId) removeDir(join(this.#authRoot, attempt.authDirectory));
+  }
+
+  pollProvision(attemptId) {
+    const attempt = this.#provisionAttempt;
+    if (!attempt || attempt.id !== attemptId) throw notFound('Sesi pairing tidak ditemukan', 'unknown-provisioning');
+    return this.#publicAttempt(attempt);
+  }
+
+  async cancelProvision(attemptId) {
+    const attempt = this.#provisionAttempt;
+    if (!attempt || attempt.id !== attemptId) throw notFound('Sesi pairing tidak ditemukan', 'unknown-provisioning');
+    if (['starting', 'pending', 'connecting'].includes(attempt.status)) {
+      attempt.closed = true;
+      attempt.status = 'cancelled';
+      attempt.error = null;
+      attempt.qrValue = null;
+      const session = attempt.session;
+      attempt.session = null;
+      try { attempt.abort?.abort?.(); } catch { /* ignore */ }
+      if (session) { try { await session.close?.(); } catch { /* ignore */ } }
+      removeDir(join(this.#authRoot, attempt.authDirectory));
+    }
+    return this.#publicAttempt(attempt);
+  }
+
+  // ---------------- contacts / groups ----------------
+
+  async getGroupInfo(botId, jid) {
+    if (!JID_PATTERN.test(jid)) throw badRequest('jid tidak valid', 'invalid-target');
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const rt = this.#runtimes.get(botId);
+    if (rt?.connected && rt.session?.socket && typeof rt.session.socket.groupMetadata === 'function') {
+      try {
+        const meta = await withTimeout(rt.session.socket.groupMetadata(jid), 15_000, 'group metadata timeout');
+        if (meta?.id) {
+          this.#store.upsertGroup(botId, meta.id, {
+            subject: meta.subject ?? '',
+            description: meta.desc ?? '',
+            participants: Array.isArray(meta.participants) ? meta.participants.length : 0,
+          });
+          return {
+            jid: meta.id,
+            subject: meta.subject ?? jid,
+            description: meta.desc ?? '',
+            participants: (meta.participants ?? []).map(participant => ({
+              jid: participant.id,
+              admin: participant.admin ?? null,
+            })),
+            owner: meta.owner ?? null,
+            size: Array.isArray(meta.participants) ? meta.participants.length : 0,
+          };
+        }
+      } catch {
+        // fall back to cache
+      }
+    }
+    const cached = this.#store.getGroup(botId, jid);
+    if (cached) return cached;
+    throw notFound('Grup tidak ditemukan', 'unknown-group');
+  }
+}
+
+export { JID_PATTERN, MESSAGE_ID_PATTERN, MEDIA_TYPES, safeFileName, safeSegment };

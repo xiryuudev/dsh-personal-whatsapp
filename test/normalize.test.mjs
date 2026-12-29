@@ -1,0 +1,121 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  extensionForMime, normalizeMessage, quotedForRow, splitMessageText,
+} from '../plugin-src/host/normalize.mjs';
+import { markdownToWhatsapp } from '../src/channels/whatsapp/whatsapp-markdown.mjs';
+
+const nowSec = Math.floor(Date.now() / 1000);
+
+test('normalizeMessage handles text, group sender and fromMe', () => {
+  const direct = normalizeMessage({
+    key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'ABC1' },
+    message: { conversation: 'halo' },
+    messageTimestamp: nowSec,
+    pushName: 'Bob',
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(direct.type, 'text');
+  assert.equal(direct.text, 'halo');
+  assert.equal(direct.fromMe, false);
+  assert.equal(direct.isRead, false);
+  assert.equal(direct.chatKind, 'direct');
+  assert.equal(direct.senderId, '628111@s.whatsapp.net');
+
+  const group = normalizeMessage({
+    key: { remoteJid: '120@g.us', fromMe: false, id: 'ABC2', participant: '628222@lid' },
+    message: { extendedTextMessage: { text: 'grup' } },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(group.chatKind, 'group');
+  assert.equal(group.senderId, '628222@lid');
+
+  const mine = normalizeMessage({
+    key: { remoteJid: '628111@s.whatsapp.net', fromMe: true, id: 'ABC3' },
+    message: { conversation: 'dari hp' },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(mine.fromMe, true);
+  assert.equal(mine.isRead, true);
+  assert.equal(mine.senderId, '628000@s.whatsapp.net');
+});
+
+test('normalizeMessage extracts media metadata, reply context and ignores noise', () => {
+  const image = normalizeMessage({
+    key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'IMG1' },
+    message: {
+      imageMessage: {
+        mimetype: 'image/jpeg',
+        caption: 'foto',
+        fileLength: '1234',
+        contextInfo: {
+          stanzaId: 'ORIG1',
+          participant: '628111@s.whatsapp.net',
+          quotedMessage: { conversation: 'sebelumnya' },
+        },
+      },
+    },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(image.type, 'image');
+  assert.equal(image.text, 'foto');
+  assert.equal(image.mediaMimetype, 'image/jpeg');
+  assert.equal(image.mediaSize, 1234);
+  assert.equal(image.replyToId, 'ORIG1');
+  assert.equal(image.replyToText, 'sebelumnya');
+
+  const echo = normalizeMessage({
+    key: { remoteJid: '120@g.us', fromMe: true, id: 'SENT1' },
+    message: {
+      senderKeyDistributionMessage: { groupId: '120@g.us' },
+      extendedTextMessage: { text: 'kirim' },
+    },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(echo.type, 'text');
+  assert.equal(echo.text, 'kirim');
+
+  const reaction = normalizeMessage({
+    key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'R1' },
+    message: { reactionMessage: { text: '👍', key: { id: 'X' } } },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(reaction, null);
+
+  const status = normalizeMessage({
+    key: { remoteJid: 'status@broadcast', fromMe: false, id: 'S1' },
+    message: { conversation: 'status' },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(status, null);
+});
+
+test('quotedForRow supports synthetic quotes without raw data', () => {
+  const quoted = quotedForRow({
+    chat_jid: '628111@s.whatsapp.net', from_me: 0, id: 'm1', sender_id: '628111@s.whatsapp.net',
+    text: 'hai', type: 'text', raw: null,
+  });
+  assert.equal(quoted.key.id, 'm1');
+  assert.equal(quoted.message.conversation, 'hai');
+  const json = quotedForRow({
+    chat_jid: '120@g.us', from_me: 0, id: 'm2', sender_id: '628222@lid', text: '', type: 'image',
+    raw: JSON.stringify({ key: { remoteJid: '120@g.us', id: 'm2' }, message: { imageMessage: { caption: 'x' } } }),
+  });
+  assert.equal(json.key.remoteJid, '120@g.us');
+  assert.deepEqual(json.message.imageMessage, { caption: 'x' });
+});
+
+test('splitMessageText keeps every chunk within the limit', () => {
+  const text = `${'a'.repeat(30)}\n${'b'.repeat(80)}\n${'c'.repeat(30)}`;
+  const chunks = splitMessageText(text, 40);
+  assert.ok(chunks.length > 1);
+  for (const chunk of chunks) assert.ok(chunk.length <= 40, `chunk too long: ${chunk.length}`);
+  assert.equal(chunks.join('').replace(/\n/g, ''), text.replace(/\n/g, ''));
+  assert.deepEqual(splitMessageText('pendek', 40), ['pendek']);
+});
+
+test('markdownToWhatsapp converts common markdown', () => {
+  assert.equal(markdownToWhatsapp('**tebal** dan *miring*'), '*tebal* dan _miring_');
+  assert.equal(extensionForMime('image/jpeg', ''), '.jpg');
+  assert.equal(extensionForMime('application/octet-stream', 'laporan.pdf'), '.pdf');
+});

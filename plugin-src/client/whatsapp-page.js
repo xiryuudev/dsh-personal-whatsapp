@@ -1,0 +1,1103 @@
+import * as React from 'react';
+
+import { api } from './api.js';
+import { NS } from './locale.js';
+
+const h = React.createElement;
+const { useState, useEffect, useCallback, useMemo, useRef, useReducer } = React;
+
+const TABS = ['chats', 'contacts', 'media', 'accounts', 'settings'];
+const MEDIA_KINDS = ['image', 'video', 'audio', 'document', 'sticker'];
+
+function cx(...values) {
+  return values.filter(Boolean).join(' ');
+}
+
+function useT(locale) {
+  const [, force] = useReducer(value => value + 1, 0);
+  useEffect(() => {
+    if (!locale?.subscribe) return undefined;
+    const unsubscribe = locale.subscribe(() => force());
+    return () => { if (typeof unsubscribe === 'function') unsubscribe(); };
+  }, [locale]);
+  return useMemo(() => {
+    if (!locale?.bind) return (key) => key;
+    const bound = locale.bind(NS);
+    return (key, params) => bound(key, params);
+  }, [locale]);
+}
+
+function pad2(value) { return String(value).padStart(2, '0'); }
+function fmtTime(ms) { const d = new Date(ms); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; }
+function fmtListTime(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return fmtTime(ms);
+  return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}`;
+}
+function fmtDay(ms) {
+  const d = new Date(ms);
+  return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()}`;
+}
+function fmtBytes(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+function shortJid(jid) { return String(jid ?? '').replace(/@(s\.whatsapp\.net|lid|g\.us|c\.us)$/u, ''); }
+function initialOf(name, jid) {
+  const text = String(name || shortJid(jid) || '?').trim();
+  return (text[0] || '?').toUpperCase();
+}
+function statusClass(state) {
+  if (state === 'connected') return 'is-ok';
+  if (['connecting', 'reconnecting', 'qr'].includes(state)) return 'is-warn';
+  if (['error', 'logged-out'].includes(state)) return 'is-err';
+  return 'is-plain';
+}
+function defaultKindForFile(file) {
+  const type = String(file.type || '').toLowerCase();
+  if (type.startsWith('image/')) return 'image';
+  if (type.startsWith('video/')) return 'video';
+  if (type.startsWith('audio/')) return 'audio';
+  return 'document';
+}
+function mergeLatest(previous, latest) {
+  if (!latest.length) return previous;
+  const oldestLatest = latest[0].timestamp;
+  const older = previous.filter(message => message.timestamp < oldestLatest);
+  const map = new Map(older.map(message => [message.id, message]));
+  for (const message of latest) map.set(message.id, message);
+  return [...map.values()].sort((a, b) => (a.timestamp - b.timestamp) || (a.receivedAt - b.receivedAt));
+}
+
+function Avatar({ name, jid, group }) {
+  return h('div', { className: cx('dpwa-avatar', group && 'is-group'), 'aria-hidden': true }, initialOf(name, jid));
+}
+
+function StatusBadge({ state, t }) {
+  return h('span', { className: cx('dpwa-badge', statusClass(state)) }, t(`status.${state}`) || state);
+}
+
+function MessageMedia({ t, accountId, message, onToast }) {
+  const [url, setUrl] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const media = message.media || {};
+  const path = `/accounts/${accountId}/messages/${encodeURIComponent(message.chatJid)}/${encodeURIComponent(message.id)}/media`;
+  const fallbackName = media.name || `${message.type}${message.id.slice(0, 6)}`;
+  const isVisual = message.type === 'image' || message.type === 'sticker';
+
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+
+  const open = useCallback(async () => {
+    if (url || loading) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const value = URL.createObjectURL(await api.blob(path));
+      setUrl(value);
+    } catch (cause) {
+      const messageText = cause?.message || t('msg.mediaMissing');
+      setError(messageText);
+      onToast(messageText);
+    } finally {
+      setLoading(false);
+    }
+  }, [url, loading, path, t, onToast]);
+
+  const download = useCallback(async () => {
+    try { await api.download(path, fallbackName); } catch (cause) { onToast(cause?.message || t('common.error')); }
+  }, [path, fallbackName, onToast, t]);
+
+  const label = t(`chat.label.${message.type}`) || message.type;
+  const previewable = ['image', 'sticker', 'video', 'audio'].includes(message.type);
+
+  return h('div', { className: 'dpwa-media-box' },
+    h('div', { className: 'dpwa-media-meta' },
+      h('span', null, label),
+      media.name ? h('span', null, `· ${media.name}`) : null,
+      media.size ? h('span', null, `· ${fmtBytes(media.size)}`) : null,
+      message.type === 'audio' && media.ptt ? h('span', null, `· ${t('chat.voiceNote')}`) : null),
+    url && isVisual ? h('img', {
+      className: cx('dpwa-media-preview', message.type === 'sticker' && 'is-sticker'),
+      src: url,
+      alt: media.name || label,
+    }) : null,
+    url && message.type === 'video' ? h('video', { className: 'dpwa-media-preview', src: url, controls: true }) : null,
+    url && message.type === 'audio' ? h('audio', { src: url, controls: true }) : null,
+    error ? h('div', { className: 'dpwa-small', style: { color: 'var(--dsw-alias-state-danger-primary, #c53030)' } }, error) : null,
+    h('div', { className: 'dpwa-media-actions' },
+      previewable && !url ? h('button', {
+        type: 'button', className: 'dpwa-btn is-small', disabled: loading, onClick: open,
+      }, loading ? t('common.loading') : t('common.open')) : null,
+      h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: download }, t('common.download'))));
+}
+
+function MessageItem({ t, accountId, message, isGroup, onReply, onDelete, onToast }) {
+  const hasMedia = Boolean(message.media);
+  return h('div', { className: cx('dpwa-msg-row', message.fromMe && 'is-me') },
+    (!message.fromMe && isGroup) ? h('div', { className: 'dpwa-msg-sender' }, message.senderName || shortJid(message.senderId)) : null,
+    h('div', { className: 'dpwa-bubble' },
+      message.replyTo ? h('div', { className: 'dpwa-bubble-quote' },
+        h('strong', null, t('chat.replyingTo')),
+        h('span', null, message.replyTo.text || message.replyTo.id || '')) : null,
+      hasMedia ? h(MessageMedia, { t, accountId, message, onToast }) : null,
+      message.text ? h('div', { className: 'dpwa-bubble-text' }, message.text) : null,
+      !hasMedia && !message.text ? h('div', { className: 'dpwa-bubble-text dpwa-muted' }, `[${message.type}]`) : null,
+      h('div', { className: 'dpwa-bubble-meta' },
+        h('span', null, fmtTime(message.timestamp)),
+        message.fromMe ? h('span', null, message.isRead ? '✓✓' : '✓') : null)),
+    h('div', { className: 'dpwa-bubble-actions' },
+      h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => onReply(message) }, t('chat.reply')),
+      h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => onDelete(message) }, t('chat.delete'))));
+}
+
+function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast }) {
+  const [chats, setChats] = useState([]);
+  const [chatsLoading, setChatsLoading] = useState(false);
+  const [query, setQuery] = useState('');
+  const [debounced, setDebounced] = useState('');
+  const [selected, setSelected] = useState(null);
+  const [messages, setMessages] = useState([]);
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [replyTo, setReplyTo] = useState(null);
+  const [pendingFile, setPendingFile] = useState(null);
+  const [sending, setSending] = useState(false);
+  const listRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const nearBottomRef = useRef(true);
+  const typingTimerRef = useRef(null);
+  const lastTypingRef = useRef(0);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(query.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const loadChats = useCallback(async (silent = false) => {
+    if (!account) { setChats([]); return; }
+    if (!silent) setChatsLoading(true);
+    try {
+      const result = await api.request(`/accounts/${account.botId}/chats?q=${encodeURIComponent(debounced)}&limit=200`);
+      setChats(result.chats || []);
+    } catch (cause) {
+      if (!silent) onToast(cause?.message || t('common.error'));
+    } finally {
+      if (!silent) setChatsLoading(false);
+    }
+  }, [account?.botId, debounced, onToast, t]);
+
+  useEffect(() => { void loadChats(false); }, [loadChats]);
+
+  useEffect(() => {
+    if (!account) return undefined;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void loadChats(true);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [loadChats, account?.botId]);
+
+  useEffect(() => {
+    setSelected(null);
+    setMessages([]);
+    setHasMore(false);
+    setDraft('');
+    setReplyTo(null);
+    setPendingFile(null);
+    setChats([]);
+  }, [account?.botId]);
+
+  const openChat = useCallback(async (chat) => {
+    if (!account || !chat?.jid) return;
+    nearBottomRef.current = true;
+    setSelected({
+      jid: chat.jid,
+      name: chat.name || chat.jid,
+      kind: chat.kind || (chat.jid.endsWith('@g.us') ? 'group' : 'direct'),
+      nonce: Date.now(),
+    });
+    setDraft('');
+    setReplyTo(null);
+    setPendingFile(null);
+    try {
+      await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(chat.jid)}/read`, { method: 'POST', body: {} });
+    } catch {
+      // Reading locally still works while offline; the server marks local state.
+    }
+    void loadChats(true);
+  }, [account?.botId, loadChats]);
+
+  useEffect(() => {
+    if (!openRequest || !account) return;
+    if (openRequest.botId && openRequest.botId !== account.botId) return;
+    void openChat(openRequest.chat);
+    onOpenRequestHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequest?.nonce, account?.botId]);
+
+  const selectedJid = selected?.jid ?? null;
+
+  const loadLatest = useCallback(async (silent = true) => {
+    if (!account || !selectedJid) return;
+    try {
+      const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages?limit=50`);
+      setMessages(previous => mergeLatest(previous, result.messages || []));
+    } catch (cause) {
+      if (!silent) onToast(cause?.message || t('common.error'));
+    }
+  }, [account?.botId, selectedJid, onToast, t]);
+
+  useEffect(() => {
+    if (!account || !selected) return undefined;
+    let cancelled = false;
+    setMessagesLoading(true);
+    setMessages([]);
+    setHasMore(false);
+    (async () => {
+      try {
+        const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selected.jid)}/messages?limit=50`);
+        if (cancelled) return;
+        setMessages(result.messages || []);
+        setHasMore(result.hasMore === true);
+      } catch (cause) {
+        if (!cancelled) onToast(cause?.message || t('common.error'));
+      } finally {
+        if (!cancelled) setMessagesLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account?.botId, selected?.nonce]);
+
+  useEffect(() => {
+    if (!account || !selectedJid) return undefined;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void loadLatest(true);
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [loadLatest, account?.botId, selectedJid]);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [selected?.nonce]);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el || !nearBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages.length]);
+
+  useEffect(() => () => {
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+  }, []);
+
+  const notifyTyping = useCallback((composing) => {
+    if (!account || !selectedJid || !account.connected) return;
+    const fire = (state) => {
+      void api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/typing`, {
+        method: 'POST', body: { state },
+      }).catch(() => undefined);
+    };
+    if (composing) {
+      if (Date.now() - lastTypingRef.current > 8000) {
+        lastTypingRef.current = Date.now();
+        fire('composing');
+      }
+    }
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = setTimeout(() => { fire('paused'); }, 4000);
+  }, [account?.botId, account?.connected, selectedJid]);
+
+  const loadOlder = useCallback(async () => {
+    if (!account || !selectedJid || loadingOlder || !hasMore || messages.length === 0) return;
+    const el = listRef.current;
+    const previousHeight = el ? el.scrollHeight : 0;
+    setLoadingOlder(true);
+    try {
+      const before = messages[0]?.timestamp;
+      const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages?limit=50&before=${encodeURIComponent(before ?? '')}`);
+      const incoming = result.messages || [];
+      setMessages((previous) => {
+        const map = new Map(previous.map(message => [message.id, message]));
+        for (const message of incoming) map.set(message.id, message);
+        return [...map.values()].sort((a, b) => (a.timestamp - b.timestamp) || (a.receivedAt - b.receivedAt));
+      });
+      setHasMore(result.hasMore === true);
+      requestAnimationFrame(() => {
+        const current = listRef.current;
+        if (current) current.scrollTop = current.scrollHeight - previousHeight;
+      });
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [account?.botId, selectedJid, loadingOlder, hasMore, messages, onToast, t]);
+
+  const handleFile = useCallback((event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (file.size > 64 * 1024 * 1024) {
+      onToast(t('errors.dashboard', { message: '> 64 MB' }));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setPendingFile({
+        name: file.name,
+        mime: file.type || 'application/octet-stream',
+        size: file.size,
+        kind: defaultKindForFile(file),
+        ptt: false,
+        dataUrl: String(reader.result || ''),
+      });
+    };
+    reader.onerror = () => onToast(t('common.error'));
+    reader.readAsDataURL(file);
+  }, [onToast, t]);
+
+  const send = useCallback(async () => {
+    if (!account || !selectedJid || sending) return;
+    const text = draft;
+    if (!pendingFile && !text.trim()) return;
+    setSending(true);
+    try {
+      if (pendingFile) {
+        await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/media`, {
+          method: 'POST',
+          body: {
+            kind: pendingFile.kind,
+            data: pendingFile.dataUrl,
+            mimetype: pendingFile.mime,
+            fileName: pendingFile.name,
+            caption: text,
+            replyTo: replyTo?.id ?? null,
+            ptt: pendingFile.kind === 'audio' ? pendingFile.ptt === true : false,
+          },
+        });
+      } else {
+        await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages`, {
+          method: 'POST',
+          body: { text, replyTo: replyTo?.id ?? null },
+        });
+      }
+      setDraft('');
+      setPendingFile(null);
+      setReplyTo(null);
+      nearBottomRef.current = true;
+      await loadLatest(false);
+      void loadChats(true);
+      void api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/typing`, {
+        method: 'POST', body: { state: 'paused' },
+      }).catch(() => undefined);
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    } finally {
+      setSending(false);
+    }
+  }, [account?.botId, selectedJid, sending, draft, pendingFile, replyTo, loadLatest, loadChats, onToast, t]);
+
+  const deleteMessage = useCallback(async (message) => {
+    if (!account || !selectedJid) return;
+    if (!window.confirm(t('chat.deleteConfirm'))) return;
+    try {
+      await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages/${encodeURIComponent(message.id)}`, { method: 'DELETE' });
+      if (replyTo?.id === message.id) setReplyTo(null);
+      const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages?limit=50`);
+      setMessages(result.messages || []);
+      setHasMore(result.hasMore === true);
+      void loadChats(true);
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    }
+  }, [account?.botId, selectedJid, replyTo?.id, loadChats, onToast, t]);
+
+  const markReadNow = useCallback(async () => {
+    if (!account || !selectedJid) return;
+    try {
+      await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/read`, { method: 'POST', body: {} });
+      void loadChats(true);
+      await loadLatest(false);
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    }
+  }, [account?.botId, selectedJid, loadChats, loadLatest, onToast, t]);
+
+  const exportChat = useCallback(async () => {
+    if (!account || !selectedJid) return;
+    try {
+      const safe = String(selected.name || selectedJid).replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 40) || 'chat';
+      await api.download(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/export?format=json`, `whatsapp-${safe}.json`);
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    }
+  }, [account?.botId, selectedJid, selected?.name, onToast, t]);
+
+  if (!account) {
+    return h('div', { className: 'dpwa-empty' }, t('accounts.empty'));
+  }
+
+  const isGroup = selected?.kind === 'group';
+  const connected = account.connected === true;
+
+  const renderMessages = () => {
+    const nodes = [];
+    let lastDay = '';
+    for (const message of messages) {
+      const day = fmtDay(message.timestamp);
+      if (day !== lastDay) {
+        nodes.push(h('div', { key: `day-${day}-${message.id}`, className: 'dpwa-date' }, day));
+        lastDay = day;
+      }
+      nodes.push(h(MessageItem, {
+        key: message.id,
+        t,
+        accountId: account.botId,
+        message,
+        isGroup,
+        onReply: setReplyTo,
+        onDelete: deleteMessage,
+        onToast,
+      }));
+    }
+    return nodes;
+  };
+
+  return h('div', { className: 'dpwa-chats' },
+    h('aside', { className: cx('dpwa-chatlist', selected && 'has-selection') },
+      h('div', { className: 'dpwa-chatlist-head' },
+        h('input', {
+          className: 'dpwa-input',
+          type: 'search',
+          value: query,
+          placeholder: t('chat.search'),
+          'aria-label': t('chat.search'),
+          onChange: event => setQuery(event.target.value),
+        })),
+      h('div', { className: 'dpwa-chatlist-items' },
+        chatsLoading && chats.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
+        !chatsLoading && chats.length === 0 ? h('div', { className: 'dpwa-empty' }, t('chat.noChats')) : null,
+        chats.map(chat => h('button', {
+          key: chat.jid,
+          type: 'button',
+          className: cx('dpwa-chatitem', selected?.jid === chat.jid && 'is-active'),
+          onClick: () => void openChat(chat),
+        },
+        h(Avatar, { name: chat.name, jid: chat.jid, group: chat.kind === 'group' }),
+        h('span', { className: 'dpwa-chatitem-main' },
+          h('span', { className: 'dpwa-chatitem-top' },
+            h('span', { className: 'dpwa-chatitem-name' }, chat.name || chat.jid),
+            h('span', { className: 'dpwa-chatitem-time' }, fmtListTime(chat.lastMessageAt))),
+          h('span', { className: 'dpwa-chatitem-bottom' },
+            h('span', { className: 'dpwa-chatitem-preview' }, chat.lastMessagePreview || (chat.kind === 'group' ? t('contacts.group') : shortJid(chat.jid))),
+            chat.unreadCount > 0 ? h('span', { className: 'dpwa-unread' }, chat.unreadCount > 99 ? '99+' : String(chat.unreadCount)) : null)))))),
+    h('section', { className: cx('dpwa-thread', !selected && 'is-empty') },
+      !selected ? h('div', { className: 'dpwa-empty', style: { margin: 'auto' } }, t('chat.empty')) : h(React.Fragment, null,
+        h('header', { className: 'dpwa-thread-head' },
+          h(Avatar, { name: selected.name, jid: selected.jid, group: isGroup }),
+          h('div', { className: 'dpwa-thread-title' },
+            h('div', { className: 'dpwa-thread-name' }, selected.name || t('chat.unnamed')),
+            h('div', { className: 'dpwa-thread-sub' }, `${isGroup ? t('contacts.group') : ''}${isGroup ? ' · ' : ''}${selected.jid}`)),
+          h('div', { className: 'dpwa-thread-actions' },
+            h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: markReadNow }, t('chat.markRead')),
+            h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: exportChat }, t('chat.export')))),
+        h('div', {
+          className: 'dpwa-messages',
+          ref: listRef,
+          onScroll: (event) => {
+            const el = event.currentTarget;
+            nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+          },
+        },
+        hasMore ? h('div', { style: { alignSelf: 'center' } },
+          h('button', { type: 'button', className: 'dpwa-btn is-small', disabled: loadingOlder, onClick: loadOlder },
+            loadingOlder ? t('common.loading') : t('chat.loadOlder'))) : null,
+        messagesLoading && messages.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
+        !messagesLoading && messages.length === 0 ? h('div', { className: 'dpwa-empty' }, t('chat.noMessages')) : null,
+        renderMessages()),
+        h('footer', { className: 'dpwa-composer' },
+          replyTo ? h('div', { className: 'dpwa-reply-banner' },
+            h('span', null, `${t('chat.replyingTo')}: ${replyTo.text || replyTo.id}`),
+            h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => setReplyTo(null) }, t('chat.cancelReply'))) : null,
+          pendingFile ? h('div', { className: 'dpwa-file-banner' },
+            h('span', null, `${t('chat.file')}: ${pendingFile.name} (${fmtBytes(pendingFile.size)})`),
+            h('label', { className: 'dpwa-small' }, `${t('chat.kind')} `,
+              h('select', {
+                className: 'dpwa-select',
+                value: pendingFile.kind,
+                onChange: event => setPendingFile(previous => ({ ...previous, kind: event.target.value })),
+              }, MEDIA_KINDS.map(kind => h('option', { key: kind, value: kind }, t(`chat.label.${kind}`))))),
+            pendingFile.kind === 'audio' ? h('label', { className: 'dpwa-small' },
+              h('input', {
+                type: 'checkbox',
+                checked: pendingFile.ptt === true,
+                onChange: event => setPendingFile(previous => ({ ...previous, ptt: event.target.checked })),
+              }), ` ${t('chat.voiceNote')}`) : null,
+            h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => setPendingFile(null) }, t('common.cancel'))) : null,
+          h('div', { className: 'dpwa-composer-row' },
+            h('input', { type: 'file', ref: fileInputRef, style: { display: 'none' }, onChange: handleFile }),
+            h('button', {
+              type: 'button', className: 'dpwa-icon-btn', title: t('chat.attach'), disabled: !connected || sending,
+              onClick: () => fileInputRef.current?.click(),
+            }, h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, 'aria-hidden': true },
+              h('path', { d: 'M21 11.5 12.5 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8' }))),
+            h('textarea', {
+              rows: 1,
+              value: draft,
+              placeholder: connected ? t('chat.placeholder') : t(`status.${account.state}`),
+              'aria-label': t('chat.placeholder'),
+              disabled: !connected || sending,
+              onChange: (event) => {
+                setDraft(event.target.value);
+                notifyTyping(event.target.value.length > 0);
+              },
+              onKeyDown: (event) => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault();
+                  void send();
+                }
+              },
+            }),
+            h('button', {
+              type: 'button', className: 'dpwa-btn is-primary dpwa-send', disabled: !connected || sending || (!draft.trim() && !pendingFile),
+              onClick: () => void send(),
+            }, sending ? t('common.loading') : t('chat.send')))))));
+}
+
+function ContactsTab({ t, account, onOpenChat, onToast }) {
+  const [items, setItems] = useState([]);
+  const [query, setQuery] = useState('');
+  const [debounced, setDebounced] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(query.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const load = useCallback(async (silent = false) => {
+    if (!account) { setItems([]); return; }
+    if (!silent) setLoading(true);
+    try {
+      const result = await api.request(`/accounts/${account.botId}/contacts?q=${encodeURIComponent(debounced)}&limit=500`);
+      setItems(result.contacts || []);
+    } catch (cause) {
+      if (!silent) onToast(cause?.message || t('common.error'));
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, [account?.botId, debounced, onToast, t]);
+
+  useEffect(() => { void load(false); }, [load]);
+  useEffect(() => { setItems([]); }, [account?.botId]);
+
+  if (!account) return h('div', { className: 'dpwa-empty' }, t('accounts.empty'));
+
+  return h('div', { className: 'dpwa-panel' },
+    h('div', { className: 'dpwa-panel-head' },
+      h('h2', { className: 'dpwa-panel-title' }, t('tab.contacts')),
+      h('input', {
+        className: 'dpwa-input', type: 'search', value: query,
+        placeholder: t('contacts.search'), 'aria-label': t('contacts.search'),
+        onChange: event => setQuery(event.target.value),
+      }),
+      h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: () => void load(false) }, t('common.refresh'))),
+    loading && items.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
+    !loading && items.length === 0 ? h('div', { className: 'dpwa-empty' }, t('contacts.empty')) : null,
+    h('div', { className: 'dpwa-contact-grid' },
+      items.map(item => h('div', { key: `${item.kind}-${item.jid}`, className: 'dpwa-contact-card' },
+        h(Avatar, { name: item.name, jid: item.jid, group: item.kind === 'group' }),
+        h('div', { className: 'dpwa-contact-main' },
+          h('div', { className: 'dpwa-contact-name' }, item.name || item.jid),
+          h('div', { className: 'dpwa-contact-sub' },
+            item.kind === 'group'
+              ? `${t('contacts.group')}${item.participants ? ` · ${t('contacts.members', { count: item.participants })}` : ''}`
+              : shortJid(item.jid))),
+        h('button', {
+          type: 'button', className: 'dpwa-btn is-small',
+          onClick: () => onOpenChat({ jid: item.jid, name: item.name, kind: item.kind }),
+        }, t('common.chat'))))));
+}
+
+function MediaCard({ t, accountId, item, onOpenChat, onToast }) {
+  const [url, setUrl] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const media = item.media || {};
+  const path = `/accounts/${accountId}/messages/${encodeURIComponent(item.chatJid)}/${encodeURIComponent(item.id)}/media`;
+  const fallbackName = media.name || `${item.type}${item.id.slice(0, 6)}`;
+  const autoLoad = item.type === 'image' || item.type === 'sticker';
+
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+
+  const openUrl = useCallback(async () => {
+    if (url || loading) return;
+    setLoading(true);
+    try {
+      setUrl(URL.createObjectURL(await api.blob(path)));
+    } catch (cause) {
+      onToast(cause?.message || t('msg.mediaMissing'));
+    } finally {
+      setLoading(false);
+    }
+  }, [url, loading, path, t, onToast]);
+
+  useEffect(() => {
+    if (autoLoad) void openUrl();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.id, autoLoad]);
+
+  const download = useCallback(async () => {
+    try { await api.download(path, fallbackName); } catch (cause) { onToast(cause?.message || t('common.error')); }
+  }, [path, fallbackName, onToast, t]);
+
+  const showButtons = !autoLoad && !url;
+
+  return h('article', { className: 'dpwa-media-card' },
+    h('div', { className: 'dpwa-media-thumb' },
+      url && (item.type === 'image' || item.type === 'sticker')
+        ? h('img', { src: url, alt: media.name || item.type })
+        : url && item.type === 'video'
+          ? h('video', { src: url, controls: true })
+          : item.type === 'audio' && url
+            ? h('audio', { src: url, controls: true })
+            : h('span', null, t(`chat.label.${item.type}`) || item.type)),
+    h('div', { className: 'dpwa-media-card-body' },
+      h('div', { className: 'dpwa-media-card-title' }, item.text || media.name || t(`chat.label.${item.type}`)),
+      h('div', { className: 'dpwa-media-card-sub' },
+        `${t('media.from', { chat: item.chatName || shortJid(item.chatJid) })} · ${fmtListTime(item.timestamp)}${media.size ? ` · ${fmtBytes(media.size)}` : ''}`),
+      h('div', { className: 'dpwa-media-card-actions' },
+        showButtons ? h('button', { type: 'button', className: 'dpwa-btn is-small', disabled: loading, onClick: openUrl },
+          loading ? t('common.loading') : t('common.open')) : null,
+        h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: download }, t('common.download')),
+        h('button', {
+          type: 'button', className: 'dpwa-btn is-small',
+          onClick: () => onOpenChat({ jid: item.chatJid, name: item.chatName || shortJid(item.chatJid), kind: item.chatJid.endsWith('@g.us') ? 'group' : 'direct' }),
+        }, t('common.chat')))));
+}
+
+function MediaTab({ t, account, onOpenChat, onToast }) {
+  const [kind, setKind] = useState('all');
+  const [result, setResult] = useState({ messages: [], hasMore: false });
+  const [loading, setLoading] = useState(false);
+
+  const load = useCallback(async (silent = false) => {
+    if (!account) { setResult({ messages: [], hasMore: false }); return; }
+    if (!silent) setLoading(true);
+    try {
+      const query = kind === 'all' ? '' : `&kind=${encodeURIComponent(kind)}`;
+      const value = await api.request(`/accounts/${account.botId}/media?limit=60${query}`);
+      setResult({ messages: value.messages || [], hasMore: value.hasMore === true });
+    } catch (cause) {
+      if (!silent) onToast(cause?.message || t('common.error'));
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, [account?.botId, kind, onToast, t]);
+
+  useEffect(() => { void load(false); }, [load]);
+  useEffect(() => { setResult({ messages: [], hasMore: false }); }, [account?.botId]);
+
+  if (!account) return h('div', { className: 'dpwa-empty' }, t('accounts.empty'));
+
+  const loadMore = async () => {
+    const before = result.messages.at(-1)?.timestamp;
+    if (before === undefined) return;
+    setLoading(true);
+    try {
+      const query = kind === 'all' ? '' : `&kind=${encodeURIComponent(kind)}`;
+      const value = await api.request(`/accounts/${account.botId}/media?limit=60${query}&before=${encodeURIComponent(before)}`);
+      setResult(previous => ({ messages: [...previous.messages, ...(value.messages || [])], hasMore: value.hasMore === true }));
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return h('div', { className: 'dpwa-panel' },
+    h('div', { className: 'dpwa-panel-head' },
+      h('h2', { className: 'dpwa-panel-title' }, t('media.title')),
+      h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: () => void load(false) }, t('common.refresh'))),
+    h('div', { className: 'dpwa-filter-row', role: 'tablist', 'aria-label': t('media.title') },
+      ['all', ...MEDIA_KINDS].map(value => h('button', {
+        key: value, type: 'button',
+        className: cx('dpwa-chip', kind === value && 'is-active'),
+        onClick: () => setKind(value),
+      }, value === 'all' ? t('media.all') : t(`chat.label.${value}`)))),
+    loading && result.messages.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
+    !loading && result.messages.length === 0 ? h('div', { className: 'dpwa-empty' }, t('media.empty')) : null,
+    h('div', { className: 'dpwa-media-grid' },
+      result.messages.map(item => h(MediaCard, {
+        key: `${item.chatJid}-${item.id}`, t, accountId: account.botId, item, onOpenChat, onToast,
+      }))),
+    result.hasMore ? h('div', { style: { marginTop: 14, textAlign: 'center' } },
+      h('button', { type: 'button', className: 'dpwa-btn is-small', disabled: loading, onClick: loadMore },
+        loading ? t('common.loading') : t('chat.loadOlder'))) : null);
+}
+
+function AccountsTab({
+  t, accounts, provisioning, onStartProvision, onCancelProvision, onReconnect, onRemove,
+}) {
+  const [busyId, setBusyId] = useState(null);
+  const activeProvision = provisioning && ['starting', 'pending', 'connecting'].includes(provisioning.status);
+
+  const handleReconnect = async (botId) => {
+    setBusyId(botId);
+    try { await onReconnect(botId); } finally { setBusyId(null); }
+  };
+  const handleRemove = async (botId) => {
+    if (!window.confirm(t('accounts.removeConfirm'))) return;
+    setBusyId(botId);
+    try { await onRemove(botId); } finally { setBusyId(null); }
+  };
+
+  return h('div', { className: 'dpwa-panel' },
+    h('div', { className: 'dpwa-panel-head' },
+      h('h2', { className: 'dpwa-panel-title' }, t('accounts.title')),
+      h('button', {
+        type: 'button', className: 'dpwa-btn is-primary', disabled: activeProvision,
+        onClick: () => void onStartProvision(),
+      }, t('accounts.add'))),
+    accounts.length === 0 && !provisioning ? h('div', { className: 'dpwa-empty' }, t('accounts.empty')) : null,
+    h('div', { className: 'dpwa-accounts' },
+      provisioning ? h('div', { className: 'dpwa-account-card', 'aria-live': 'polite' },
+        h('div', { className: 'dpwa-account-head' },
+          h('div', { className: 'dpwa-account-name' }, t('accounts.add')),
+          h('span', { className: cx('dpwa-badge', activeProvision ? 'is-warn' : provisioning.status === 'connected' ? 'is-ok' : 'is-err') },
+            activeProvision ? t('status.connecting') : provisioning.status === 'failed' ? t('status.error') : provisioning.status)),
+        provisioning.qrCodeDataUrl
+          ? h('div', { className: 'dpwa-qr-box' },
+            h('img', { src: provisioning.qrCodeDataUrl, alt: 'WhatsApp QR', width: 220, height: 220 }),
+            h('span', null, t('accounts.scanHint')))
+          : h('div', { className: 'dpwa-qr-box' }, h('span', null, activeProvision ? t('status.connecting') : t('common.loading'))),
+        provisioning.error?.message ? h('div', { className: 'dpwa-small', style: { color: 'var(--dsw-alias-state-danger-primary, #c53030)' } }, provisioning.error.message) : null,
+        h('div', { className: 'dpwa-account-actions' },
+          activeProvision && provisioning.attemptId
+            ? h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: () => void onCancelProvision() }, t('accounts.cancel'))
+            : null,
+          !activeProvision
+            ? h('button', { type: 'button', className: 'dpwa-btn is-small is-primary', onClick: () => void onStartProvision() }, t('accounts.retryQr'))
+            : null)) : null,
+      accounts.map(account => h('article', { key: account.botId, className: 'dpwa-account-card' },
+        h('div', { className: 'dpwa-account-head' },
+          h(Avatar, { name: account.name, jid: account.accountJid }),
+          h('div', { className: 'dpwa-account-name' }, account.name || t('chat.unnamed')),
+          h(StatusBadge, { state: account.state, t })),
+        h('dl', { className: 'dpwa-account-meta' },
+          h('dt', null, t('accounts.name')),
+          h('dd', null, account.name || '—'),
+          h('dt', null, t('accounts.jid')),
+          h('dd', null, account.accountJid || '—'),
+          h('dt', null, 'Bot ID'),
+          h('dd', null, h('code', null, account.botId)),
+          h('dt', null, t('accounts.stats')),
+          h('dd', null, `${account.stats?.messagesReceived ?? 0} ↓ / ${account.stats?.messagesSent ?? 0} ↑`)),
+        account.error?.message ? h('div', { className: 'dpwa-small', style: { color: 'var(--dsw-alias-state-danger-primary, #c53030)' } }, account.error.message) : null,
+        account.qrCodeDataUrl ? h('div', { className: 'dpwa-qr-box' },
+          h('img', { src: account.qrCodeDataUrl, alt: 'QR', width: 220, height: 220 }),
+          h('span', null, t('accounts.scanHint'))) : null,
+        h('div', { className: 'dpwa-account-actions' },
+          h('button', {
+            type: 'button', className: 'dpwa-btn is-small', disabled: busyId === account.botId,
+            onClick: () => void handleReconnect(account.botId),
+          }, t('accounts.reconnect')),
+          h('button', {
+            type: 'button', className: 'dpwa-btn is-small is-danger', disabled: busyId === account.botId,
+            onClick: () => void handleRemove(account.botId),
+          }, t('accounts.remove')))))));
+}
+
+function SettingsTab({ t, onToast }) {
+  const [token, setToken] = useState('');
+  const [showToken, setShowToken] = useState(false);
+  const [info, setInfo] = useState(null);
+  const [rotating, setRotating] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const value = await api.loadToken();
+        if (!cancelled) setToken(value);
+        const settingsInfo = await api.request('/settings');
+        if (!cancelled) setInfo(settingsInfo);
+      } catch (cause) {
+        if (!cancelled) onToast(cause?.message || t('common.error'));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [onToast, t]);
+
+  const copyToken = async () => {
+    try {
+      await navigator.clipboard.writeText(token);
+      onToast(t('common.copied'));
+    } catch {
+      onToast(t('common.error'));
+    }
+  };
+
+  const rotate = async () => {
+    if (!window.confirm(t('settings.rotateConfirm'))) return;
+    setRotating(true);
+    try {
+      const value = await api.rotateToken();
+      setToken(value);
+      onToast(t('settings.tokenRotated'));
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    } finally {
+      setRotating(false);
+    }
+  };
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const endpoint = `${origin}${info?.apiBase || '/api/personal-whatsapp/v1'}`;
+
+  return h('div', { className: 'dpwa-panel' },
+    h('div', { className: 'dpwa-settings' },
+      h('h2', { className: 'dpwa-panel-title' }, t('settings.title')),
+      h('div', { className: 'dpwa-field' },
+        h('div', { className: 'dpwa-field-label' }, t('settings.endpoint')),
+        h('div', { className: 'dpwa-field-row' },
+          h('input', { className: 'dpwa-input', readOnly: true, value: endpoint }),
+          h('button', {
+            type: 'button', className: 'dpwa-btn is-small',
+            onClick: async () => { try { await navigator.clipboard.writeText(endpoint); onToast(t('common.copied')); } catch { onToast(t('common.error')); } },
+          }, t('common.copy')))),
+      h('div', { className: 'dpwa-field' },
+        h('div', { className: 'dpwa-field-label' }, t('settings.token')),
+        h('div', { className: 'dpwa-field-row' },
+          h('input', { className: 'dpwa-input', readOnly: true, type: showToken ? 'text' : 'password', value: token }),
+          h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: () => setShowToken(value => !value) },
+            showToken ? t('common.hide') : t('common.show')),
+          h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: copyToken }, t('common.copy')),
+          h('button', { type: 'button', className: 'dpwa-btn is-small is-danger', disabled: rotating, onClick: rotate },
+            rotating ? t('common.loading') : t('settings.rotate')))),
+      h('p', { className: 'dpwa-hint' }, t('settings.hint')),
+      h('div', { className: 'dpwa-field' },
+        h('div', { className: 'dpwa-field-label' }, t('settings.dataDir')),
+        h('input', { className: 'dpwa-input', readOnly: true, value: info?.dataDir || '—' })),
+      h('div', { className: 'dpwa-field' },
+        h('div', { className: 'dpwa-field-label' }, t('settings.autoStart')),
+        h('div', { className: 'dpwa-hint' }, info?.autoStart ? t('settings.on') : t('settings.off')))));
+}
+
+export function WhatsappPage({ locale }) {
+  const t = useT(locale);
+  const [accountsData, setAccountsData] = useState({ accounts: [], totals: { configured: 0, connected: 0 }, provisioning: null });
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState(null);
+  const [botId, setBotId] = useState(() => {
+    try { return localStorage.getItem('dpwa.activeBot') || ''; } catch { return ''; }
+  });
+  const [tab, setTab] = useState('chats');
+  const [provisioning, setProvisioning] = useState(null);
+  const [openRequest, setOpenRequest] = useState(null);
+  const [toast, setToast] = useState(null);
+  const seqRef = useRef(0);
+
+  const showToast = useCallback((message) => {
+    if (!message) return;
+    seqRef.current += 1;
+    setToast({ id: seqRef.current, message: String(message) });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return undefined;
+    const timer = setTimeout(() => {
+      setToast(previous => (previous && previous.id === toast.id ? null : previous));
+    }, 2800);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const reloadAccounts = useCallback(async (silent = false) => {
+    try {
+      const data = await api.request('/accounts');
+      setAccountsData(data);
+      setLoaded(true);
+      setError(null);
+      if (data.provisioning) {
+        setProvisioning(previous => {
+          if (previous && previous.attemptId === data.provisioning.attemptId) {
+            return { ...data.provisioning, qrCodeDataUrl: data.provisioning.qrCodeDataUrl || previous.qrCodeDataUrl };
+          }
+          return data.provisioning;
+        });
+      }
+      return data;
+    } catch (cause) {
+      setLoaded(true);
+      if (!silent) setError(cause);
+      return null;
+    }
+  }, []);
+
+  useEffect(() => { void reloadAccounts(false); }, [reloadAccounts]);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void reloadAccounts(true);
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [reloadAccounts]);
+
+  const accounts = accountsData.accounts || [];
+  const activeAccount = useMemo(() => accounts.find(account => account.botId === botId) || null, [accounts, botId]);
+
+  useEffect(() => {
+    if (accounts.length === 0) return;
+    if (!accounts.some(account => account.botId === botId)) {
+      const next = accounts.find(account => account.connected) || accounts[0];
+      setBotId(next.botId);
+    }
+  }, [accounts, botId]);
+
+  useEffect(() => {
+    if (!botId) return;
+    try { localStorage.setItem('dpwa.activeBot', botId); } catch { /* ignore */ }
+  }, [botId]);
+
+  useEffect(() => {
+    if (!provisioning?.attemptId) return undefined;
+    if (!['starting', 'pending', 'connecting'].includes(provisioning.status)) return undefined;
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const value = await api.request(`/accounts/provision/${provisioning.attemptId}`);
+        if (cancelled) return;
+        if (value.status === 'connected') {
+          setProvisioning(null);
+          await reloadAccounts(true);
+          if (value.botId) setBotId(value.botId);
+        } else {
+          setProvisioning(value);
+        }
+      } catch (cause) {
+        if (!cancelled) {
+          setProvisioning(previous => previous
+            ? { ...previous, status: 'failed', error: { code: 'provision-poll-failed', message: cause?.message || String(cause) } }
+            : previous);
+        }
+      }
+    };
+    const timer = setInterval(tick, 1200);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [provisioning?.attemptId, provisioning?.status, reloadAccounts]);
+
+  const startProvision = useCallback(async () => {
+    try {
+      const value = await api.request('/accounts/provision', { method: 'POST', body: {} });
+      setProvisioning(value);
+    } catch (cause) {
+      showToast(cause?.message || t('common.error'));
+    }
+  }, [showToast]);
+
+  const cancelProvision = useCallback(async () => {
+    if (!provisioning?.attemptId) { setProvisioning(null); return; }
+    try {
+      const value = await api.request(`/accounts/provision/${provisioning.attemptId}/cancel`, { method: 'POST', body: {} });
+      setProvisioning(value);
+    } catch (cause) {
+      showToast(cause?.message || t('common.error'));
+      setProvisioning(null);
+    }
+  }, [provisioning?.attemptId, showToast]);
+
+  const reconnectAccount = useCallback(async (id) => {
+    try {
+      const account = await api.request(`/accounts/${id}/reconnect`, { method: 'POST', body: {} });
+      showToast(`${account.name} · ${t(`status.${account.state}`)}`);
+      await reloadAccounts(true);
+    } catch (cause) {
+      showToast(cause?.message || t('common.error'));
+    }
+  }, [reloadAccounts, showToast]);
+
+  const removeAccount = useCallback(async (id) => {
+    try {
+      await api.request(`/accounts/${id}`, { method: 'DELETE' });
+      await reloadAccounts(true);
+      if (botId === id) setBotId('');
+    } catch (cause) {
+      showToast(cause?.message || t('common.error'));
+    }
+  }, [reloadAccounts, showToast, botId]);
+
+  const openChat = useCallback((chat) => {
+    if (!activeAccount) return;
+    setOpenRequest({ botId: activeAccount.botId, chat, nonce: Date.now() });
+    setTab('chats');
+  }, [activeAccount]);
+
+  const handleOpenRequestHandled = useCallback(() => setOpenRequest(null), []);
+
+  let content;
+  if (!loaded) {
+    content = h('div', { className: 'dpwa-empty' }, t('common.loading'));
+  } else if (tab === 'chats') {
+    content = h(ChatsTab, {
+      t, account: activeAccount, openRequest, onOpenRequestHandled: handleOpenRequestHandled, onToast: showToast,
+    });
+  } else if (tab === 'contacts') {
+    content = h(ContactsTab, { t, account: activeAccount, onOpenChat: openChat, onToast: showToast });
+  } else if (tab === 'media') {
+    content = h(MediaTab, { t, account: activeAccount, onOpenChat: openChat, onToast: showToast });
+  } else if (tab === 'accounts') {
+    content = h(AccountsTab, {
+      t,
+      accounts,
+      provisioning,
+      onStartProvision: startProvision,
+      onCancelProvision: cancelProvision,
+      onReconnect: reconnectAccount,
+      onRemove: removeAccount,
+    });
+  } else {
+    content = h(SettingsTab, { t, onToast: showToast });
+  }
+
+  return h('div', { className: 'dpwa-page' },
+    h('header', { className: 'dpwa-topbar' },
+      h('div', { className: 'dpwa-brand' },
+        h('span', { className: 'dpwa-brand-mark', 'aria-hidden': true },
+          h('svg', { width: 18, height: 18, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round' },
+            h('path', { d: 'M8 1.5a6.5 6.5 0 0 0-5.6 9.8L1.5 14.5l3.3-.9A6.5 6.5 0 1 0 8 1.5Z' }))),
+        h('span', null, t('title'))),
+      h('nav', { className: 'dpwa-tabs', role: 'tablist', 'aria-label': t('title') },
+        TABS.map(key => h('button', {
+          key,
+          type: 'button',
+          role: 'tab',
+          'aria-selected': tab === key,
+          className: cx('dpwa-tab', tab === key && 'is-active'),
+          onClick: () => setTab(key),
+        }, t(`tab.${key}`)))),
+      h('div', { className: 'dpwa-topbar-right' },
+        accounts.length > 0 ? h('select', {
+          className: 'dpwa-select',
+          'aria-label': t('account.selectLabel'),
+          value: activeAccount?.botId || '',
+          onChange: event => setBotId(event.target.value),
+        },
+        !activeAccount ? h('option', { value: '', disabled: true }, t('common.loading')) : null,
+        accounts.map(account => h('option', { key: account.botId, value: account.botId },
+          `${account.name} · ${t(`status.${account.state}`)}`))) : null,
+        h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: () => void reloadAccounts(false) }, t('common.refresh')))),
+    error ? h('div', { className: 'dpwa-error-banner', role: 'alert' },
+      h('span', null, t('errors.dashboard', { message: error?.message || String(error) })),
+      h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: () => void reloadAccounts(false) }, t('common.retry'))) : null,
+    h('div', { className: 'dpwa-content' }, content),
+    toast ? h('div', { className: 'dpwa-toast', role: 'status' }, toast.message) : null);
+}

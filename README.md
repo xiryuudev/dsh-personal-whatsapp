@@ -1,0 +1,73 @@
+# Personal WhatsApp (DSH plugin)
+
+Plugin DeepSeek Harness untuk mengelola WhatsApp pribadi dari dashboard DSH:
+multi-account, baca/kirim chat, media, kontak/grup, plus HTTP RPC untuk script
+eksternal maupun agent AI.
+
+- **Standalone** — runtime WhatsApp (Baileys) dibundel di plugin ini, tidak
+  bergantung pada `@xmanrui/dsh-im`.
+- **Dashboard** — entri sidebar *Personal WhatsApp* dengan tab horizontal:
+  Chats, Contacts, Media, Accounts, Settings. Di tab Chats: daftar chat di
+  kiri, percakapan di kanan.
+- **Multi-account** — tambah nomor lewat QR di tab Accounts; tiap akun punya
+  koneksi, auth, dan riwayat sendiri.
+- **Read rules** — tidak ada auto-read. Pesan masuk tetap unread; read hanya
+  berubah saat chat dibuka di dashboard atau `POST .../read` dipanggil
+  eksplisit lewat RPC.
+- **Media** — kirim gambar/video/audio/voice note/dokumen/sticker; media masuk
+  diunduh on-demand dan di-cache ke disk.
+- **Penyimpanan lokal** — SQLite (`node:sqlite`) + file media di
+  `~/.dsh/integrations/dsh-personal-whatsapp/`.
+- **RPC HTTP** — `/api/personal-whatsapp/v1/*` dengan Bearer token. Semua fitur
+  dashboard tersedia lewat RPC. Lihat [docs/RPC.md](docs/RPC.md).
+
+## Instalasi
+
+Plugin dibagikan sebagai bundle DSH. Pasang ke profil (contoh desktop):
+
+```bash
+dsh plugin --profile desktop add github:xiryuudev/dsh-personal-whatsapp
+```
+
+Atau lewat **Plugins → Install** di GUI dengan spec
+`github:xiryuudev/dsh-personal-whatsapp`. Setelah aktif, buka sidebar
+**Personal WhatsApp**.
+
+## Migrasi dari dsh-im
+
+Saat pertama kali start, jika `~/.dsh/integrations/dsh-personal-whatsapp/config.json`
+belum ada, plugin menyalin:
+
+- `~/.dsh/integrations/dsh-whatsapp/config.json` dan direktori `auth/` (tanpa
+  scan QR ulang; `botId` dan nomor dipertahankan),
+- riwayat grup WhatsApp dari `~/.dsh/integrations/dsh-im/group-history.sqlite`
+  beserta file lampiran di folder `group-files/` (disalin ke media plugin).
+
+Data lama tidak dihapus oleh proses migrasi.
+
+## Konfigurasi
+
+`~/.dsh/integrations/dsh-personal-whatsapp/settings.json` (mode 0600):
+
+- `apiToken` — Bearer token RPC (bisa dirotasi dari Settings).
+- `autoStart` — default `true`; jika `false`, akun tidak otomatis tersambung
+  saat host start (bisa di-reconnect manual dari RPC/dashboard).
+
+Plugin config (`cordis`) bisa menimpa `dataDir` atau `autoStart`.
+
+## Pengembangan
+
+```bash
+npm install
+npm run build   # lib/index.js (host) + lib/client.js (client)
+npm test        # node:test
+```
+
+Struktur:
+
+- `src/channels/whatsapp/` — modul WhatsApp yang diadaptasi dari dsh-im (MIT).
+- `plugin-src/host/` — store SQLite, manager Baileys multi-account, migrasi,
+  service RPC, route HTTP.
+- `plugin-src/client/` — UI React dashboard (slot `main` + `sidebar.panellist`).
+
+Lisensi MIT — lihat [LICENSE](LICENSE) dan [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
