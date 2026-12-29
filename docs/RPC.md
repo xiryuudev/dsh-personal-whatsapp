@@ -119,7 +119,8 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 
 | Method | Path | Keterangan |
 |---|---|---|
-| GET | `/accounts/:botId/contacts?q=&limit=300` | Kontak + grup (gabungan, terurut nama) |
+| GET | `/accounts/:botId/contacts?q=&limit=300` | Kontak + grup (gabungan, terurut nama, dedupe LID↔PN) |
+| POST | `/accounts/:botId/contacts/refresh` | Paksa app-state resync kontak dari WhatsApp lalu perbarui nama chat |
 | GET | `/accounts/:botId/groups?q=` | Hanya grup |
 | GET | `/accounts/:botId/groups/:jid` | Metadata grup (live dari WA bila terhubung, fallback cache) |
 | GET | `/accounts/:botId/avatars/:jid` | Foto profil chat/kontak/grup (on-demand, cache 1 jam di `media/<botId>/avatars/`; URL berubah → otomatis ambil ulang; `404 no-avatar` kalau tidak ada) |

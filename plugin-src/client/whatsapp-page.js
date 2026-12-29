@@ -909,6 +909,20 @@ function ContactsTab({ t, account, onOpenChat, onToast }) {
     }
   }, [account?.botId, debounced, onToast, t]);
 
+  const syncContacts = useCallback(async () => {
+    if (!account) return;
+    setLoading(true);
+    try {
+      await api.request(`/accounts/${account.botId}/contacts/refresh`, { method: 'POST', body: {} });
+      onToast(t('contacts.synced'));
+      await load(true);
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    } finally {
+      setLoading(false);
+    }
+  }, [account?.botId, load, onToast, t]);
+
   useEffect(() => { void load(false); }, [load]);
   useEffect(() => { setItems([]); }, [account?.botId]);
 
@@ -922,6 +936,7 @@ function ContactsTab({ t, account, onOpenChat, onToast }) {
         placeholder: t('contacts.search'), 'aria-label': t('contacts.search'),
         onChange: event => setQuery(event.target.value),
       }),
+      h('button', { type: 'button', className: 'dpwa-btn is-small', disabled: loading, onClick: () => void syncContacts() }, t('contacts.sync')),
       h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: () => void load(false) }, t('common.refresh'))),
     loading && items.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
     !loading && items.length === 0 ? h('div', { className: 'dpwa-empty' }, t('contacts.empty')) : null,

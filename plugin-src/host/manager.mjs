@@ -342,6 +342,7 @@ export class WhatsappManager {
     };
     guard('contacts.upsert', contacts => this.#ingestContacts(botId, contacts));
     guard('contacts.update', contacts => this.#ingestContacts(botId, contacts));
+    guard('lid-mapping.update', pair => this.#ingestLidPair(botId, pair?.lid, pair?.pn));
     guard('chats.upsert', chats => this.#upsertChats(botId, chats));
     guard('chats.update', chats => this.#updateChats(botId, chats));
     guard('messaging-history.set', payload => this.#handleHistorySet(botId, rt, payload));
@@ -635,6 +636,29 @@ export class WhatsappManager {
     } catch {
       // best effort
     }
+  }
+
+  async refreshContacts(botId) {
+    const bot = this.#configStore.get(botId);
+    if (!bot) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const rt = this.#runtimes.get(botId);
+    const sock = rt?.connected ? rt.session?.socket : null;
+    if (!sock) throw new AppError(503, 'account-not-connected', 'Akun WhatsApp belum terhubung');
+    if (typeof sock.resyncAppState !== 'function') {
+      throw upstream('Versi WhatsApp tidak mendukung sinkronisasi kontak', 'contacts-unsupported', 501);
+    }
+    try {
+      await withTimeout(
+        Promise.resolve(sock.resyncAppState(['critical_block', 'critical_unblock_low', 'regular_high', 'regular_low', 'regular'], false)),
+        30_000,
+        'Sinkronisasi kontak timeout',
+      );
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw upstream('Gagal menyinkronkan kontak dari WhatsApp', 'contacts-sync-failed');
+    }
+    const updated = this.#store.backfillChatNames(botId);
+    return { ok: true, updated };
   }
 
   // ---------------- messaging ----------------

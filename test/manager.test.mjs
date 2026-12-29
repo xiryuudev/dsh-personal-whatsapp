@@ -39,6 +39,7 @@ function makeSessionFactory(identity, onCreate, profiles = {}) {
         return Object.hasOwn(profiles, jid) ? profiles[jid] : null;
       },
       updateMediaMessage: async message => message,
+      resyncAppState: async (collections, initial) => { state.calls.push({ type: 'resync', collections, initial }); },
       groupFetchAllParticipating: async () => ({}),
       groupMetadata: async jid => ({ id: jid, subject: 'Grup', desc: '', participants: [{ id: '1' }] }),
     };
@@ -240,6 +241,24 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
       });
       store.upsertContact(botId, '628666666666@s.whatsapp.net', { name: 'Gita' });
       assert.equal(store.resolveName(botId, '888888888888@lid'), 'Gita');
+
+      // adding a new contact on the phone emits contacts.upsert with name + lid;
+      // name shows up on the LID chat without reconnecting
+      const newLid = '777777777777@lid';
+      sessions[0].state.handlers['contacts.upsert']([{
+        id: '628999000111@s.whatsapp.net', name: 'Kontak Baru', lid: newLid, phoneNumber: '628999000111',
+      }]);
+      assert.equal(store.resolveName(botId, newLid), 'Kontak Baru');
+      assert.equal(store.resolveName(botId, '628999000111@s.whatsapp.net'), 'Kontak Baru');
+      // lid-mapping.update records a mapping; later contact name resolves through it
+      sessions[0].state.handlers['lid-mapping.update']({ lid: '666666666666@lid', pn: '628999000222@s.whatsapp.net' });
+      store.upsertContact(botId, '628999000222@s.whatsapp.net', { name: 'Nama Kedua' });
+      assert.equal(store.resolveName(botId, '666666666666@lid'), 'Nama Kedua');
+
+      // manual contact refresh triggers app state resync
+      const refreshed = await manager.refreshContacts(botId);
+      assert.equal(refreshed.ok, true);
+      assert.equal(sessions[0].state.calls.some(call => call.type === 'resync'), true);
 
       // reconnect swaps runtime
       queue.push(makeSessionFactory({ accountJid, name: 'Test Bot' }, s => s.resolveReady()));

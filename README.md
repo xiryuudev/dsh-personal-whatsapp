@@ -29,7 +29,9 @@ eksternal maupun agent AI.
 - **Paste media** — tempel (Ctrl+V) gambar/berkas langsung di composer chat.
 - **Nama kontak LID** — pemetaan LID↔PN dari auth, history sync, dan pesan
   dipakai untuk mengambil nama kontak; nama samaran nomor (`+62•••`) tidak
-  menimpa nama asli.
+  menimpa nama asli. Perubahan kontak di HP (tambah/edit nama) masuk lewat
+  event `contacts.upsert` / `lid-mapping.update` dan langsung memperbarui
+  nama chat; tombol **Sync names** di tab Contacts memaksa resync app-state.
 - **Avatar** — foto profil diambil on-demand lewat
   `/accounts/:botId/avatars/:jid`, di-cache 1 jam, dan otomatis divalidasi
   ulang bila URL foto berubah.

@@ -44,6 +44,10 @@ test('v1 HTTP handler enforces Bearer token and routes endpoints', async (t) => 
       calls.push(['mediaFile', botId, jid, id]);
       return { path: mediaFile, mimetype: 'image/png', name: 'x.png', size: 4, inline: true };
     },
+    refreshContacts: async (botId) => {
+      calls.push(['refreshContacts', botId]);
+      return { ok: true, updated: 1 };
+    },
     avatarFile: async (botId, jid) => {
       calls.push(['avatarFile', botId, jid]);
       return { path: mediaFile, mimetype: 'image/png', size: 4 };
@@ -98,6 +102,11 @@ test('v1 HTTP handler enforces Bearer token and routes endpoints', async (t) => 
   assert.match(response.headers.get('content-disposition'), /^inline;/);
   assert.equal(await response.text(), 'PNGD');
   assert.deepEqual(calls.at(-1), ['mediaFile', 'b1', '6281@s.whatsapp.net', 'IMG1']);
+
+  response = await fetch(`${base}/accounts/b1/contacts/refresh`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).ok, true);
+  assert.deepEqual(calls.at(-1), ['refreshContacts', 'b1']);
 
   response = await fetch(`${base}/accounts/b1/avatars/6281%40s.whatsapp.net`, { headers });
   assert.equal(response.status, 200);

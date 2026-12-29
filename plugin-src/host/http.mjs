@@ -312,13 +312,21 @@ export function createV1Handler({ service, settings, logger = console }) {
         return;
       }
 
-      if (seg[2] === 'contacts' && seg.length === 3) {
-        if (method !== 'GET') return methodNotAllowed(res, 'GET');
-        jsonResponse(res, 200, await service.contacts(botId, {
-          q: q.get('q') ?? '',
-          limit: q.get('limit'),
-        }));
-        return;
+      if (seg[2] === 'contacts') {
+        if (seg.length === 3) {
+          if (method !== 'GET') return methodNotAllowed(res, 'GET');
+          jsonResponse(res, 200, await service.contacts(botId, {
+            q: q.get('q') ?? '',
+            limit: q.get('limit'),
+          }));
+          return;
+        }
+        if (seg.length === 4 && seg[3] === 'refresh') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          await readBody(req, MAX_JSON_BYTES);
+          jsonResponse(res, 200, await service.refreshContacts(botId));
+          return;
+        }
       }
 
       if (seg[2] === 'groups') {

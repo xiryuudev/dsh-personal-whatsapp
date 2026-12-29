@@ -234,6 +234,11 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       return manager.getMediaFile(botId, chatJid, messageId);
     },
 
+    async refreshContacts(botId) {
+      requireAccount(botId);
+      return manager.refreshContacts(botId);
+    },
+
     async avatarFile(botId, jid) {
       requireAccount(botId);
       requireChatJid(jid);
@@ -358,6 +363,7 @@ export function createService({ manager, store, settings, dataDir, version = '0.
           'DELETE /accounts/:botId/chats/:chatJid/messages/:messageId',
           'GET /accounts/:botId/media?kind=&limit=&before=',
           'GET /accounts/:botId/contacts?q=&limit=',
+          'POST /accounts/:botId/contacts/refresh',
           'GET /accounts/:botId/groups',
           'GET /accounts/:botId/groups/:jid',
           'GET /accounts/:botId/search?q=',
