@@ -429,7 +429,8 @@ function MessageItem({
     className: cx('dpwa-msg-row', message.fromMe && 'is-me'),
     'data-message-id': message.id,
   },
-    (!message.fromMe && isGroup) ? h('div', { className: 'dpwa-msg-sender' }, message.senderName || shortJid(message.senderId)) : null,
+    (!message.fromMe && isGroup) ? h('div', { className: 'dpwa-msg-sender' },
+      message.senderName || (message.senderId && message.senderId !== message.chatJid ? shortJid(message.senderId) : t('chat.unknownSender'))) : null,
     h('div', { className: 'dpwa-bubble' },
       message.replyTo ? h('div', {
         className: cx('dpwa-bubble-quote', message.replyTo.id && 'is-clickable'),
