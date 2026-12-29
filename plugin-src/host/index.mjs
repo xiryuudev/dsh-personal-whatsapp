@@ -117,5 +117,4 @@ export async function apply(ctx, config = {}) {
   if (typeof ctx?.effect === 'function') {
     ctx.effect(() => () => { void app.close(); }, 'personal-whatsapp: lifecycle');
   }
-  return app;
 }
