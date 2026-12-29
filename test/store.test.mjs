@@ -61,11 +61,17 @@ test('history unread count is authoritative even when fewer messages exist', () 
   store.applyHistoryUnread(bot, chat, 25);
   assert.equal(store.listChats(bot)[0].unreadCount, 25);
   assert.equal(store.listMessages(bot, chat).messages.filter(m => !m.isRead).length, 2);
+  // live incoming adds to the count without losing the unsynced offset
+  store.recordMessage({ botId: bot, chatJid: chat, chatKind: 'group', id: 'L1', fromMe: false, senderId: '1@lid', timestamp: 3000, receivedAt: 3000, type: 'text', text: 'c', isRead: false });
+  assert.equal(store.listChats(bot)[0].unreadCount, 26);
   store.markChatRead(bot, chat);
   assert.equal(store.listChats(bot)[0].unreadCount, 0);
-  // live incoming increments the authoritative count
-  store.recordMessage({ botId: bot, chatJid: chat, chatKind: 'group', id: 'L1', fromMe: false, senderId: '1@lid', timestamp: 3000, receivedAt: 3000, type: 'text', text: 'c', isRead: false });
+  // mark-as-unread from another device
+  store.applyChatMeta(bot, chat, { unreadCount: -1 });
   assert.equal(store.listChats(bot)[0].unreadCount, 1);
+  // mark-as-read from another device
+  store.applyChatMeta(bot, chat, { unreadCount: 0 });
+  assert.equal(store.listChats(bot)[0].unreadCount, 0);
 }));
 
 test('mentions are enriched with contact names and mapped aliases', () => withStore((store) => {

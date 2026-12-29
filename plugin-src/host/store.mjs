@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS chats (
   kind TEXT NOT NULL DEFAULT 'direct',
   name TEXT NOT NULL DEFAULT '',
   unread_count INTEGER NOT NULL DEFAULT 0,
+  unread_extra INTEGER NOT NULL DEFAULT 0,
   last_message_id TEXT,
   last_message_preview TEXT,
   last_message_at INTEGER,
@@ -257,6 +258,19 @@ export class Store {
     if (!columns.has('edited_at')) this.#db.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER');
     if (!columns.has('edit_count')) this.#db.exec('ALTER TABLE messages ADD COLUMN edit_count INTEGER NOT NULL DEFAULT 0');
     if (!columns.has('mentions')) this.#db.exec('ALTER TABLE messages ADD COLUMN mentions TEXT');
+    const chatColumns = new Set(this.#db.prepare('PRAGMA table_info(chats)').all().map(row => row.name));
+    if (!chatColumns.has('unread_extra')) {
+      this.#db.exec('ALTER TABLE chats ADD COLUMN unread_extra INTEGER NOT NULL DEFAULT 0');
+      // Existing unread_count values drifted from message flags; rebuild once.
+      this.#db.exec(`
+        UPDATE chats SET unread_extra = 0,
+          unread_count = (
+            SELECT COUNT(*) FROM messages m
+            WHERE m.bot_id = chats.bot_id AND m.chat_jid = chats.jid
+              AND m.from_me = 0 AND m.deleted = 0 AND m.is_read = 0
+          )
+      `);
+    }
   }
 
   close() {
@@ -352,10 +366,11 @@ export class Store {
     `).run(pn, lid, pn, botId, lid);
     this.#db.prepare('DELETE FROM messages WHERE bot_id = ? AND chat_jid = ?').run(botId, lid);
     this.#db.prepare('UPDATE messages SET sender_id = ? WHERE bot_id = ? AND sender_id = ?').run(pn, botId, lid);
-    const mergedUnread = (Number(target?.unread_count) || 0) + (Number(source?.unread_count) || 0);
+    const mergedExtra = (Number(target?.unread_extra) || 0) + (Number(source?.unread_extra) || 0);
     if (source) this.#db.prepare('DELETE FROM chats WHERE bot_id = ? AND jid = ?').run(botId, lid);
     this.recomputeChat(botId, pn);
-    this.#db.prepare('UPDATE chats SET unread_count = ? WHERE bot_id = ? AND jid = ?').run(mergedUnread, botId, pn);
+    this.#setUnreadExtra(botId, pn, mergedExtra);
+    this.#refreshUnread(botId, pn);
     const name = this.resolveName(botId, pn) || this.resolveName(botId, lid);
     if (name && !looksMaskedPhone(name)) this.setChatName(botId, pn, name);
   }
@@ -460,8 +475,7 @@ export class Store {
       params.push(meta.pinned ? 1 : 0);
     }
     if (Number.isFinite(meta.unreadCount)) {
-      sets.push('unread_count = ?');
-      params.push(Math.max(0, Math.floor(meta.unreadCount)));
+      this.#applyUnreadMeta(botId, jid, Math.floor(meta.unreadCount));
     }
     if (Number.isFinite(meta.timestamp)) {
       sets.push('last_message_at = CASE WHEN last_message_at IS NULL OR last_message_at < ? THEN ? ELSE last_message_at END');
@@ -478,27 +492,76 @@ export class Store {
    * inserted read, then the last N incoming history messages become unread.
    * Live unread messages are left untouched.
    */
-  applyHistoryUnread(botId, chatJid, count) {
-    const wanted = Math.max(0, Math.floor(Number(count) || 0));
+  #countUnread(botId, chatJid) {
+    return Number(this.#db.prepare(`
+      SELECT COUNT(*) AS n FROM messages
+      WHERE bot_id = ? AND chat_jid = ? AND from_me = 0 AND deleted = 0 AND is_read = 0
+    `).get(botId, chatJid)?.n) || 0;
+  }
+
+  #refreshUnread(botId, chatJid) {
+    const row = this.#db.prepare('SELECT unread_extra FROM chats WHERE bot_id = ? AND jid = ?').get(botId, chatJid);
+    const extra = Math.max(0, Number(row?.unread_extra) || 0);
+    const total = this.#countUnread(botId, chatJid) + extra;
+    this.#db.prepare('UPDATE chats SET unread_count = ? WHERE bot_id = ? AND jid = ?').run(total, botId, chatJid);
+    return total;
+  }
+
+  #setUnreadExtra(botId, chatJid, extra) {
+    this.#db.prepare('UPDATE chats SET unread_extra = ? WHERE bot_id = ? AND jid = ?')
+      .run(Math.max(0, Math.floor(Number(extra) || 0)), botId, chatJid);
+  }
+
+  #markLastIncomingUnread(botId, chatJid, limit, { importedOnly = false } = {}) {
+    const wanted = Math.max(0, Math.floor(Number(limit) || 0));
+    const importedClause = importedOnly ? ' AND imported = 1' : '';
     this.#db.prepare(`
       UPDATE messages SET is_read = 1
-      WHERE bot_id = ? AND chat_jid = ? AND from_me = 0 AND imported = 1 AND deleted = 0
+      WHERE bot_id = ? AND chat_jid = ? AND from_me = 0 AND deleted = 0${importedClause}
     `).run(botId, chatJid);
-    if (wanted > 0) {
-      const rows = this.#db.prepare(`
-        SELECT rowid AS rid FROM messages
-        WHERE bot_id = ? AND chat_jid = ? AND from_me = 0 AND imported = 1 AND deleted = 0
-        ORDER BY timestamp DESC, received_at DESC LIMIT ?
-      `).all(botId, chatJid, wanted);
+    if (wanted === 0) return 0;
+    const rows = this.#db.prepare(`
+      SELECT rowid AS rid FROM messages
+      WHERE bot_id = ? AND chat_jid = ? AND from_me = 0 AND deleted = 0${importedClause}
+      ORDER BY timestamp DESC, received_at DESC LIMIT ?
+    `).all(botId, chatJid, wanted);
+    if (rows.length > 0) {
       const placeholders = rows.map(() => '?').join(',');
-      if (rows.length > 0) {
-        this.#db.prepare(`UPDATE messages SET is_read = 0 WHERE rowid IN (${placeholders})`)
-          .run(...rows.map(row => row.rid));
-      }
+      this.#db.prepare(`UPDATE messages SET is_read = 0 WHERE rowid IN (${placeholders})`)
+        .run(...rows.map(row => row.rid));
     }
+    return rows.length;
+  }
+
+  #applyUnreadMeta(botId, chatJid, unreadCount) {
+    if (unreadCount === 0) {
+      this.#db.prepare(`
+        UPDATE messages SET is_read = 1
+        WHERE bot_id = ? AND chat_jid = ? AND from_me = 0 AND deleted = 0
+      `).run(botId, chatJid);
+      this.#setUnreadExtra(botId, chatJid, 0);
+      this.#refreshUnread(botId, chatJid);
+      return;
+    }
+    if (unreadCount < 0) {
+      const current = this.#countUnread(botId, chatJid);
+      if (current === 0) this.#markLastIncomingUnread(botId, chatJid, 1);
+      const now = this.#countUnread(botId, chatJid);
+      this.#setUnreadExtra(botId, chatJid, Math.max(0, 1 - now));
+      this.#refreshUnread(botId, chatJid);
+      return;
+    }
+    const marked = this.#markLastIncomingUnread(botId, chatJid, unreadCount);
+    this.#setUnreadExtra(botId, chatJid, Math.max(0, unreadCount - marked));
+    this.#refreshUnread(botId, chatJid);
+  }
+
+  applyHistoryUnread(botId, chatJid, count) {
+    const wanted = Math.max(0, Math.floor(Number(count) || 0));
+    const marked = this.#markLastIncomingUnread(botId, chatJid, wanted, { importedOnly: true });
     this.recomputeChat(botId, chatJid);
-    this.#db.prepare('UPDATE chats SET unread_count = ? WHERE bot_id = ? AND jid = ?')
-      .run(wanted, botId, chatJid);
+    this.#setUnreadExtra(botId, chatJid, Math.max(0, wanted - marked));
+    this.#refreshUnread(botId, chatJid);
   }
 
   listChats(botId, { q = '', limit = 200 } = {}) {
@@ -584,7 +647,6 @@ export class Store {
     const inserted = Number(result.changes) > 0;
     this.ensureChat(message.botId, message.chatJid, message.chatKind ?? 'direct', message.chatName ?? '', receivedAt);
     if (inserted) {
-      const unreadIncrement = message.fromMe || message.isRead !== false ? 0 : 1;
       const preview = previewForMessage(message);
       this.#db.prepare(`
         UPDATE chats SET
@@ -597,10 +659,10 @@ export class Store {
           last_message_at = CASE
             WHEN last_message_at IS NULL OR last_message_at <= ? THEN ?
             ELSE last_message_at END,
-          unread_count = unread_count + ?,
           updated_at = ?
         WHERE bot_id = ? AND jid = ?
-      `).run(timestamp, message.id, timestamp, preview, timestamp, timestamp, unreadIncrement, receivedAt, message.botId, message.chatJid);
+      `).run(timestamp, message.id, timestamp, preview, timestamp, timestamp, receivedAt, message.botId, message.chatJid);
+      if (!message.fromMe && message.isRead === false) this.#refreshUnread(message.botId, message.chatJid);
     }
     return inserted;
   }
@@ -730,11 +792,10 @@ export class Store {
     }
     this.recomputeChat(botId, chatJid);
     if (Array.isArray(ids)) {
-      const chat = this.getChat(botId, chatJid);
-      const remaining = Math.max(0, (chat?.unreadCount ?? 0) - rows.length);
-      this.#db.prepare('UPDATE chats SET unread_count = ? WHERE bot_id = ? AND jid = ?').run(remaining, botId, chatJid);
+      this.#refreshUnread(botId, chatJid);
     } else {
-      this.#db.prepare('UPDATE chats SET unread_count = 0 WHERE bot_id = ? AND jid = ?').run(botId, chatJid);
+      this.#setUnreadExtra(botId, chatJid, 0);
+      this.#refreshUnread(botId, chatJid);
     }
     return rows;
   }
@@ -745,6 +806,7 @@ export class Store {
     `).run(botId, chatJid, id);
     if (Number(result.changes) === 0) return false;
     this.recomputeChat(botId, chatJid);
+    this.#refreshUnread(botId, chatJid);
     return true;
   }
 
@@ -784,7 +846,10 @@ export class Store {
   deleteMessageRow(botId, chatJid, id) {
     const result = this.#db.prepare('DELETE FROM messages WHERE bot_id = ? AND chat_jid = ? AND id = ?')
       .run(botId, chatJid, id);
-    if (Number(result.changes) > 0) this.recomputeChat(botId, chatJid);
+    if (Number(result.changes) > 0) {
+      this.recomputeChat(botId, chatJid);
+      this.#refreshUnread(botId, chatJid);
+    }
     return Number(result.changes) > 0;
   }
 

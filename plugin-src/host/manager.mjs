@@ -177,6 +177,7 @@ export class WhatsappManager {
   #fetchImpl;
   #avatarNegative = new Map();
   #avatarInflight = new Map();
+  #unreadTimers = new Map();
   #runtimes = new Map();
   #provisionAttempt = null;
   #provisionInterval = null;
@@ -221,6 +222,8 @@ export class WhatsappManager {
 
   async close() {
     this.#closed = true;
+    for (const timer of this.#unreadTimers.values()) clearTimeout(timer);
+    this.#unreadTimers.clear();
     if (this.#provisionInterval) {
       clearInterval(this.#provisionInterval);
       this.#provisionInterval = null;
@@ -512,9 +515,30 @@ export class WhatsappManager {
 
   #updateChats(botId, chats) {
     if (!Array.isArray(chats)) return;
-    // chats.update can arrive right after messages.upsert with the same unread
-    // count; live messages already increment it, so don't overwrite here.
-    for (const chat of chats) this.#applyChatMetadata(botId, chat, { includeUnread: false });
+    for (const chat of chats) {
+      if (!chat?.id) continue;
+      const unread = Number(chat.unreadCount);
+      const hasPositiveUnread = Number.isFinite(unread) && unread > 0;
+      const canonicalId = this.#applyChatMetadata(botId, chat, { includeUnread: !hasPositiveUnread });
+      if (canonicalId && hasPositiveUnread) {
+        // A positive unread count can arrive just before the message itself;
+        // apply it after a short delay so the message is counted once.
+        const key = `${botId}:${canonicalId}`;
+        const previous = this.#unreadTimers.get(key);
+        if (previous) clearTimeout(previous);
+        const timer = setTimeout(() => {
+          this.#unreadTimers.delete(key);
+          if (this.#closed) return;
+          try {
+            this.#store.applyChatMeta(botId, canonicalId, { unreadCount: unread });
+          } catch (error) {
+            this.#logger.warn?.(`[personal-whatsapp] unread update failed: ${error?.message ?? error}`);
+          }
+        }, 800);
+        timer.unref?.();
+        this.#unreadTimers.set(key, timer);
+      }
+    }
   }
 
   #handleHistorySet(botId, rt, payload) {

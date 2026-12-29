@@ -222,10 +222,8 @@ export async function createWhatsappWebSession({
       if (closed || generation !== socketGeneration
         || (type !== 'notify' && type !== 'append') || typeof onMessage !== 'function') return;
       for (const message of Array.isArray(messages) ? messages : []) {
-        if (type === 'append') {
-          const timestamp = messageTimestampMs(message?.messageTimestamp);
-          if (timestamp === null || timestamp < sessionStartedAt - APPEND_RECENT_GRACE_MS) continue;
-        }
+        // Store dedupes by message id, so append replays are safe and offline
+        // messages arriving after reconnect must not be dropped.
         Promise.resolve(onMessage(message, { socket: nextSocket })).catch(() => {
           logger.error?.('[personal-whatsapp] failed to process an inbound WhatsApp message');
         });
