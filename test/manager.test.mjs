@@ -225,6 +225,11 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
         messages: [],
       });
       assert.equal(store.listChats(botId).find(chat => chat.jid === historyJid).unreadCount, 30);
+      // another device reading messages sends receipts; they clear the local unread
+      sessions[0].state.handlers['messages.update']([{ key: { remoteJid: historyJid, id: 'H2' }, update: { status: 4 } }]);
+      assert.equal(store.listChats(botId).find(chat => chat.jid === historyJid).unreadCount, 29);
+      sessions[0].state.handlers['message-receipt.update']([{ key: { remoteJid: historyJid, id: 'H3' }, receipt: { userJid: 'x', readTimestamp: Date.now() } }]);
+      assert.equal(store.listChats(botId).find(chat => chat.jid === historyJid).unreadCount, 28);
 
       // chats.upsert + contacts.update keep names fresh for a new chat with no history
       const upsertJid = '628555555555@s.whatsapp.net';

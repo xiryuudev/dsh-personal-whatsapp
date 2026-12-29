@@ -408,6 +408,7 @@ export class WhatsappManager {
     guard('contacts.update', contacts => this.#ingestContacts(botId, contacts));
     guard('lid-mapping.update', pair => this.#ingestLidPair(botId, pair?.lid, pair?.pn));
     guard('messages.update', updates => this.#handleMessageUpdates(botId, rt, updates));
+    guard('message-receipt.update', updates => this.#handleMessageReceipts(botId, updates));
     guard('chats.upsert', chats => this.#upsertChats(botId, chats));
     guard('chats.update', chats => this.#updateChats(botId, chats));
     guard('messaging-history.set', payload => this.#handleHistorySet(botId, rt, payload));
@@ -801,10 +802,27 @@ export class WhatsappManager {
     if (processed > 0) this.#logger.info?.(`[personal-whatsapp] processed ${processed} stored secret edit messages for ${botId}`);
   }
 
+  #handleMessageReceipts(botId, updates) {
+    for (const entry of Array.isArray(updates) ? updates : []) {
+      const key = entry?.key;
+      const receipt = entry?.receipt;
+      if (!key?.id || !key?.remoteJid) continue;
+      const isRead = receipt && (receipt.readTimestamp !== undefined && receipt.readTimestamp !== null
+        || receipt.receiptTimestamp !== undefined && receipt.receiptTimestamp !== null);
+      if (!isRead) continue;
+      const chatJid = this.#store.canonicalChatJid(botId, key.remoteJid);
+      this.#store.markMessagesReadByIds(botId, chatJid, [key.id]);
+    }
+  }
+
   #handleMessageUpdates(botId, rt, updates) {
     for (const update of Array.isArray(updates) ? updates : []) {
       const key = update?.key;
       const message = update?.update?.message;
+      if (key?.id && key?.remoteJid && update?.update?.status === 4) {
+        const chatJid = this.#store.canonicalChatJid(botId, key.remoteJid);
+        this.#store.markMessagesReadByIds(botId, chatJid, [key.id]);
+      }
       if (!key?.id || !message) continue;
       let content = null;
       try { content = normalizeMessageContent(message); } catch { content = message; }

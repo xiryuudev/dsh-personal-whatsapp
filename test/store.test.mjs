@@ -64,6 +64,8 @@ test('history unread count is authoritative even when fewer messages exist', () 
   // live incoming adds to the count without losing the unsynced offset
   store.recordMessage({ botId: bot, chatJid: chat, chatKind: 'group', id: 'L1', fromMe: false, senderId: '1@lid', timestamp: 3000, receivedAt: 3000, type: 'text', text: 'c', isRead: false });
   assert.equal(store.listChats(bot)[0].unreadCount, 26);
+  store.markMessagesReadByIds(bot, chat, ['L1']);
+  assert.equal(store.listChats(bot)[0].unreadCount, 25);
   store.markChatRead(bot, chat);
   assert.equal(store.listChats(bot)[0].unreadCount, 0);
   // mark-as-unread from another device

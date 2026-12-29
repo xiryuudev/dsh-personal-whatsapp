@@ -771,6 +771,18 @@ export class Store {
     `).all(botId, chatJid);
   }
 
+  markMessagesReadByIds(botId, chatJid, ids) {
+    if (!Array.isArray(ids) || ids.length === 0) return 0;
+    const placeholders = ids.map(() => '?').join(',');
+    const result = this.#db.prepare(`
+      UPDATE messages SET is_read = 1
+      WHERE bot_id = ? AND chat_jid = ? AND from_me = 0 AND deleted = 0 AND is_read = 0
+        AND id IN (${placeholders})
+    `).run(botId, chatJid, ...ids);
+    if (Number(result.changes) > 0) this.#refreshUnread(botId, chatJid);
+    return Number(result.changes);
+  }
+
   markChatRead(botId, chatJid, ids = null) {
     let rows;
     if (Array.isArray(ids)) {
