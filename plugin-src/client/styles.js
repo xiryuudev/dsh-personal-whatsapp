@@ -250,6 +250,7 @@ const CSS = String.raw`
 
 
 .dpwa-mention { color: var(--dsw-alias-state-business-primary, #2563eb); font-weight: 600; }
+.dpwa-link { color: var(--dsw-alias-state-business-primary, #2563eb); text-decoration: underline; overflow-wrap: anywhere; }
 .dpwa-bubble-quote.is-clickable { cursor: pointer; }
 .dpwa-bubble-quote.is-clickable:hover { background: color-mix(in srgb, #25d366 16%, transparent); }
 .dpwa-unread-divider { align-self: stretch; display: flex; align-items: center; gap: 10px; margin: 6px 0; color: #128c4a; font-size: 11px; font-weight: 650; }

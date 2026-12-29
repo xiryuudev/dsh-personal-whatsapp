@@ -51,9 +51,9 @@ function fmtBytes(value) {
 function shortJid(jid) { return String(jid ?? '').replace(/@(s\.whatsapp\.net|lid|g\.us|c\.us)$/u, ''); }
 function renderMentions(text, mentions) {
   const content = String(text ?? '');
-  if (!content || !Array.isArray(mentions) || mentions.length === 0) return content;
+  if (!content) return content;
   const names = new Map();
-  for (const mention of mentions) {
+  for (const mention of Array.isArray(mentions) ? mentions : []) {
     if (!mention || typeof mention !== 'object') continue;
     const name = mention.name || '';
     if (!name) continue;
@@ -62,18 +62,34 @@ function renderMentions(text, mentions) {
       : [String(mention.jid || '').split('@')[0]];
     for (const user of users) if (user) names.set(String(user), name);
   }
-  if (names.size === 0) return content;
   const parts = [];
   let lastIndex = 0;
   let key = 0;
-  const pattern = /@(\d{5,20})/g;
+  const pattern = /@(\d{5,20})|(https?:\/\/[^\s<>"']+|www\.[^\s<>"']+)/gi;
   let match;
   while ((match = pattern.exec(content)) !== null) {
-    const name = names.get(match[1]);
-    if (!name) continue;
+    if (match[1]) {
+      const name = names.get(match[1]);
+      if (!name) continue;
+      if (match.index > lastIndex) parts.push(content.slice(lastIndex, match.index));
+      parts.push(h('span', { key: `mention-${key++}`, className: 'dpwa-mention' }, `@${name}`));
+      lastIndex = match.index + match[0].length;
+      continue;
+    }
+    const raw = match[2];
+    const trimmed = raw.replace(/[.,;:!?)\]}]+$/u, '');
+    const trailing = raw.slice(trimmed.length);
+    const href = /^www\./i.test(trimmed) ? `https://${trimmed}` : trimmed;
     if (match.index > lastIndex) parts.push(content.slice(lastIndex, match.index));
-    parts.push(h('span', { key: `mention-${key++}`, className: 'dpwa-mention' }, `@${name}`));
-    lastIndex = match.index + match[0].length;
+    parts.push(h('a', {
+      key: `link-${key++}`, className: 'dpwa-link', href, target: '_blank', rel: 'noopener noreferrer',
+    }, trimmed));
+    lastIndex = match.index + trimmed.length;
+    if (trailing) {
+      parts.push(trailing);
+      lastIndex += trailing.length;
+    }
+    pattern.lastIndex = lastIndex;
   }
   if (lastIndex === 0) return content;
   if (lastIndex < content.length) parts.push(content.slice(lastIndex));
