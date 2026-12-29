@@ -507,6 +507,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const listRef = useRef(null);
   const fileInputRef = useRef(null);
   const nearBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
   const initialScrollRef = useRef(false);
   const scrollTargetRef = useRef(null);
   const typingTimerRef = useRef(null);
@@ -660,12 +661,16 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
       : null;
     if (target) {
       target.scrollIntoView({ block: 'start' });
-      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-      nearBottomRef.current = distance < 140;
-      setShowScrollDown(distance > 160);
+      requestAnimationFrame(() => {
+        const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+        lastScrollTopRef.current = el.scrollTop;
+        nearBottomRef.current = distance < 140;
+        setShowScrollDown(distance > 160);
+      });
       return;
     }
     el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
     nearBottomRef.current = true;
     setShowScrollDown(false);
   }, [messagesLoading, messages]);
@@ -675,6 +680,8 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     const el = listRef.current;
     if (!el || !nearBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+    setShowScrollDown(false);
   }, [messages.length, messagesLoading]);
 
   const scrollToBottom = useCallback(() => {
@@ -683,6 +690,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     nearBottomRef.current = true;
     setShowScrollDown(false);
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    lastScrollTopRef.current = el.scrollTop;
   }, []);
 
   const jumpToMessage = useCallback((id) => {
@@ -1046,9 +1054,17 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
           ref: listRef,
           onScroll: (event) => {
             const el = event.currentTarget;
-            const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-            nearBottomRef.current = distance < 140;
-            setShowScrollDown(distance > 160);
+            const top = el.scrollTop;
+            const distance = el.scrollHeight - top - el.clientHeight;
+            const scrolledUp = top < lastScrollTopRef.current - 4;
+            lastScrollTopRef.current = top;
+            if (distance < 140) {
+              nearBottomRef.current = true;
+              setShowScrollDown(false);
+            } else if (scrolledUp || !nearBottomRef.current) {
+              nearBottomRef.current = false;
+              setShowScrollDown(true);
+            }
           },
         },
         hasMore ? h('div', { style: { alignSelf: 'center' } },
