@@ -486,30 +486,44 @@ export class Store {
     }
     params.push(capped);
     const rows = this.#db.prepare(`
-      SELECT c.*,
-        (SELECT ct.name FROM contacts ct WHERE ct.bot_id = c.bot_id AND ct.jid = c.jid) AS direct_name,
-        (SELECT ct.notify_name FROM contacts ct WHERE ct.bot_id = c.bot_id AND ct.jid = c.jid) AS direct_notify,
-        (SELECT ct.name FROM lid_map lm
-          JOIN contacts ct ON ct.bot_id = lm.bot_id
-            AND ct.jid = CASE WHEN c.jid LIKE '%@lid' THEN lm.pn_jid ELSE lm.lid_jid END
-          WHERE lm.bot_id = c.bot_id AND (lm.lid_jid = c.jid OR lm.pn_jid = c.jid) LIMIT 1) AS mapped_name,
-        (SELECT ct.notify_name FROM lid_map lm
-          JOIN contacts ct ON ct.bot_id = lm.bot_id
-            AND ct.jid = CASE WHEN c.jid LIKE '%@lid' THEN lm.pn_jid ELSE lm.lid_jid END
-          WHERE lm.bot_id = c.bot_id AND (lm.lid_jid = c.jid OR lm.pn_jid = c.jid) LIMIT 1) AS mapped_notify,
-        (SELECT g.subject FROM groups g WHERE g.bot_id = c.bot_id AND g.jid = c.jid AND g.subject <> '') AS group_subject
-      FROM chats c WHERE ${where}
+      SELECT c.* FROM chats c WHERE ${where}
       ORDER BY COALESCE(c.last_message_at, 0) DESC, c.updated_at DESC LIMIT ?
     `).all(...params);
+    if (rows.length === 0) return [];
+    const contacts = new Map();
+    for (const row of this.#db.prepare('SELECT jid, name, notify_name FROM contacts WHERE bot_id = ?').all(botId)) {
+      contacts.set(row.jid, row);
+    }
+    const pnForLid = new Map();
+    const lidForPn = new Map();
+    for (const row of this.#db.prepare('SELECT lid_jid, pn_jid FROM lid_map WHERE bot_id = ?').all(botId)) {
+      pnForLid.set(row.lid_jid, row.pn_jid);
+      if (!lidForPn.has(row.pn_jid)) lidForPn.set(row.pn_jid, row.lid_jid);
+    }
+    const groups = new Map();
+    for (const row of this.#db.prepare('SELECT jid, subject FROM groups WHERE bot_id = ?').all(botId)) {
+      groups.set(row.jid, row.subject);
+    }
+    const senderNameStmt = this.#db.prepare(`
+      SELECT sender_name FROM messages
+      WHERE bot_id = ? AND chat_jid = ? AND from_me = 0 AND sender_name <> ''
+      ORDER BY timestamp DESC LIMIT 1
+    `);
+    const contactName = (jid) => {
+      const contact = contacts.get(jid);
+      return contact ? preferredName(contact.name, contact.notify_name) : '';
+    };
     return rows.map(row => {
-      const direct = preferredName(row.direct_name, row.direct_notify);
-      const mapped = preferredName(row.mapped_name, row.mapped_notify);
-      let display = '';
-      if (row.name && !looksMaskedPhone(row.name) && row.name !== row.jid) display = row.name;
-      if (!display) display = [direct, mapped, row.group_subject]
-        .find(value => value && !looksMaskedPhone(value)) || '';
-      if (!display) display = this.latestSenderName(botId, row.jid) || '';
-      if (!display) display = direct || mapped || row.group_subject || row.name || row.jid;
+      let display = row.name && !looksMaskedPhone(row.name) && row.name !== row.jid ? row.name : '';
+      if (!display) {
+        const direct = contactName(row.jid);
+        const mappedJid = pnForLid.get(row.jid) || lidForPn.get(row.jid);
+        const mapped = mappedJid ? contactName(mappedJid) : '';
+        const groupName = groups.get(row.jid) || '';
+        display = [direct, mapped, groupName].find(value => value && !looksMaskedPhone(value)) || '';
+        if (!display) display = senderNameStmt.get(botId, row.jid)?.sender_name || '';
+        if (!display) display = direct || mapped || groupName || row.name || '';
+      }
       return {
         ...chatFromRow(row),
         name: display || row.jid,

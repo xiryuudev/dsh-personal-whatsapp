@@ -93,9 +93,11 @@ function Avatar({ name, jid, group, accountId }) {
     }
     let cancelled = false;
     let currentUrl = null;
+    let lastLoadedAt = 0;
     const load = async () => {
+      lastLoadedAt = Date.now();
       try {
-        const blob = await api.blob(`/accounts/${accountId}/avatars/${encodeURIComponent(jid)}`);
+        const blob = await enqueueAvatar(() => api.blob(`/accounts/${accountId}/avatars/${encodeURIComponent(jid)}`));
         if (cancelled) return;
         const nextUrl = URL.createObjectURL(blob);
         if (currentUrl) URL.revokeObjectURL(currentUrl);
@@ -110,7 +112,9 @@ function Avatar({ name, jid, group, accountId }) {
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') void load();
     }, 5 * 60 * 1000);
-    const onFocus = () => { if (document.visibilityState === 'visible') void load(); };
+    const onFocus = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastLoadedAt > 60_000) void load();
+    };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
     return () => {
@@ -131,23 +135,24 @@ function StatusBadge({ state, t }) {
   return h('span', { className: cx('dpwa-badge', statusClass(state)) }, t(`status.${state}`) || state);
 }
 
-const mediaQueue = { active: 0, queue: [] };
-const MEDIA_CONCURRENCY = 3;
-
-function enqueueMedia(task) {
-  return new Promise((resolve, reject) => {
+function createTaskQueue(limit) {
+  const state = { active: 0, queue: [] };
+  return (task) => new Promise((resolve, reject) => {
     const run = () => {
-      mediaQueue.active += 1;
+      state.active += 1;
       Promise.resolve().then(task).then(resolve, reject).finally(() => {
-        mediaQueue.active -= 1;
-        const next = mediaQueue.queue.shift();
+        state.active -= 1;
+        const next = state.queue.shift();
         if (next) next();
       });
     };
-    if (mediaQueue.active < MEDIA_CONCURRENCY) run();
-    else mediaQueue.queue.push(run);
+    if (state.active < limit) run();
+    else state.queue.push(run);
   });
 }
+
+const enqueueMedia = createTaskQueue(3);
+const enqueueAvatar = createTaskQueue(4);
 
 function useMediaUrl(path, { auto = true, available = true } = {}) {
   const [url, setUrl] = useState(null);
@@ -489,7 +494,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     if (!account) return undefined;
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') void loadChats(true);
-    }, 3000);
+    }, 5000);
     return () => clearInterval(timer);
   }, [loadChats, account?.botId]);
 
@@ -1400,7 +1405,7 @@ export function WhatsappPage({ locale }) {
   useEffect(() => {
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') void reloadAccounts(true);
-    }, 4000);
+    }, 8000);
     return () => clearInterval(timer);
   }, [reloadAccounts]);
 
