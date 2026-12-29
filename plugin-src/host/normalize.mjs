@@ -234,9 +234,12 @@ export function normalizeMessage(raw, {
 
   const fromMe = key.fromMe === true;
   const chatKind = remoteJid.endsWith('@g.us') ? 'group' : 'direct';
+  // History-sync group messages carry the author in WebMessageInfo.participant
+  // instead of key.participant.
+  const groupSender = key.participant ?? key.participantAlt ?? raw?.participant ?? raw?.participantPn ?? null;
   const senderId = fromMe
-    ? (accountJid || key.participant || '')
-    : (chatKind === 'group' ? (key.participant ?? remoteJid) : remoteJid);
+    ? (accountJid || key.participant || raw?.participant || '')
+    : (chatKind === 'group' ? (groupSender ?? remoteJid) : remoteJid);
   const media = mediaInfoFromContent(content);
   const reply = replyContext(content);
   let text = textOfContent(content);
@@ -245,6 +248,7 @@ export function normalizeMessage(raw, {
   const rawPayload = JSON.stringify({
     key: raw.key,
     message: raw.message,
+    ...(raw.participant ? { participant: raw.participant } : {}),
     ...(raw.pushName ? { pushName: raw.pushName } : {}),
     ...(raw.messageTimestamp !== undefined ? { messageTimestamp: raw.messageTimestamp } : {}),
   });

@@ -30,6 +30,16 @@ test('normalizeMessage handles text, group sender and fromMe', () => {
   assert.equal(group.chatKind, 'group');
   assert.equal(group.senderId, '628222@lid');
 
+  // history-sync group messages keep the author at top-level WebMessageInfo.participant
+  const historyGroup = normalizeMessage({
+    key: { remoteJid: '120@g.us', fromMe: false, id: 'ABC2H' },
+    participant: '999888777@lid',
+    message: { conversation: 'dari history' },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(historyGroup.senderId, '999888777@lid');
+  assert.equal(JSON.parse(historyGroup.raw).participant, '999888777@lid');
+
   const mine = normalizeMessage({
     key: { remoteJid: '628111@s.whatsapp.net', fromMe: true, id: 'ABC3' },
     message: { conversation: 'dari hp' },
