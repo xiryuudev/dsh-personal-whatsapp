@@ -681,7 +681,9 @@ export class WhatsappManager {
     try { content = normalizeMessageContent(raw?.message ?? undefined); } catch { content = raw?.message ?? null; }
     const secretMessage = content?.secretEncryptedMessage ?? raw?.message?.secretEncryptedMessage;
     if (!secretMessage) return false;
-    if (Number(secretMessage.secretEncType) !== 2) return true;
+    const encType = secretMessage.secretEncType;
+    const isMessageEdit = encType === 2 || encType === 'MESSAGE_EDIT' || Number(encType) === 2;
+    if (!isMessageEdit) return true;
     const targetKey = secretMessage.targetMessageKey ?? {};
     const targetId = typeof targetKey.id === 'string' ? targetKey.id : '';
     const chatJid = this.#store.canonicalChatJid(botId, targetKey.remoteJid || raw?.key?.remoteJid || '');
