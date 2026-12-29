@@ -20,7 +20,7 @@ import { AppError, badRequest, notFound, upstream } from './errors.mjs';
 import { extensionForMime, normalizeMessage, parseRawMessage, quotedForRow, rawMediaDownloadable, splitMessageText } from './normalize.mjs';
 
 const RECONNECT_DELAYS_MS = [1_000, 3_000, 5_000, 10_000, 30_000, 60_000];
-const SEND_TIMEOUT_MS = 60_000;
+const SEND_TIMEOUT_MS = 180_000;
 const MEDIA_DOWNLOAD_TIMEOUT_MS = 90_000;
 const PROVISION_TTL_MS = 60_000;
 const PROVISION_POLL_MS = 2_000;
