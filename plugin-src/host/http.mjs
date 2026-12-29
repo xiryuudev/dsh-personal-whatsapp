@@ -184,13 +184,6 @@ export function createV1Handler({ service, settings, logger = console }) {
         return methodNotAllowed(res, 'GET, DELETE');
       }
 
-      if (seg[2] === 'history' && seg[3] === 'request' && seg.length === 4) {
-        if (method !== 'POST') return methodNotAllowed(res, 'POST');
-        await readBody(req, MAX_JSON_BYTES);
-        jsonResponse(res, 200, await service.requestHistory(botId));
-        return;
-      }
-
       if (seg[2] === 'reconnect' && seg.length === 3) {
         if (method !== 'POST') return methodNotAllowed(res, 'POST');
         await readBody(req, MAX_JSON_BYTES);

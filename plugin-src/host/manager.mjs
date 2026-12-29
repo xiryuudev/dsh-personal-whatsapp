@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 
-import { downloadMediaMessage, jidNormalizedUser, proto } from '@whiskeysockets/baileys';
+import { downloadMediaMessage, jidNormalizedUser } from '@whiskeysockets/baileys';
 
 import { createWhatsappWebSession } from '../../src/channels/whatsapp/whatsapp-web-session.mjs';
 import { deriveWhatsappBotId, maskWhatsappAccount } from '../../src/channels/whatsapp/config-store.mjs';
@@ -456,7 +456,6 @@ export class WhatsappManager {
       }
     }
     const sock = session.socket;
-    this.#maybeRequestHistory(botId, rt);
     if (typeof sock?.groupFetchAllParticipating === 'function') {
       void Promise.resolve(sock.groupFetchAllParticipating()).then((all) => {
         if (rt.closing || this.#closed) return;
@@ -484,68 +483,6 @@ export class WhatsappManager {
     }
     rt.status = 'error';
     this.#scheduleReconnect(botId, rt);
-  }
-
-  async requestFullHistory(botId) {
-    const bot = this.#configStore.get(botId);
-    if (!bot) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
-    const rt = this.#runtimes.get(botId);
-    const sock = rt?.connected ? rt.session?.socket : null;
-    if (!sock) throw new AppError(503, 'account-not-connected', 'Akun WhatsApp belum terhubung');
-    if (typeof sock.sendPeerDataOperationMessage !== 'function') {
-      throw upstream('Versi WhatsApp tidak mendukung permintaan riwayat', 'history-unsupported', 501);
-    }
-    const requestId = randomUUID();
-    const pdoMessage = {
-      peerDataOperationRequestType: proto.Message.PeerDataOperationRequestType.FULL_HISTORY_SYNC_ON_DEMAND,
-      fullHistorySyncOnDemandRequest: {
-        requestMetadata: { requestId },
-        historySyncConfig: {
-          storageQuotaMb: 10240,
-          inlineInitialPayloadInE2EeMsg: true,
-          supportCallLogHistory: false,
-          supportBotUserAgentChatHistory: true,
-          supportCagReactionsAndPolls: true,
-          supportBizHostedMsg: true,
-          supportRecentSyncChunkMessageCountTuning: true,
-          supportHostedGroupMsg: true,
-          supportFbidBotChatHistory: true,
-          supportAddOnHistorySyncMigration: true,
-          supportMessageAssociation: true,
-          supportGroupHistory: true,
-          onDemandReady: true,
-          completeOnDemandReady: true,
-        },
-      },
-    };
-    await withTimeout(
-      Promise.resolve(sock.sendPeerDataOperationMessage(pdoMessage)),
-      20_000,
-      'Permintaan riwayat WhatsApp timeout',
-    );
-    this.#store.setKv(`history-requested:${botId}`, new Date().toISOString());
-    this.#logger.info?.(`[personal-whatsapp] full history sync requested for ${botId} (${requestId})`);
-    return { ok: true, requestId };
-  }
-
-  #maybeRequestHistory(botId, rt) {
-    const key = `history-requested:${botId}`;
-    if (this.#store.getKv(key)) return;
-    if (this.#store.hasImportedMessages(botId)) {
-      this.#store.setKv(key, 'natural');
-      return;
-    }
-    const timer = setTimeout(() => {
-      if (this.#closed || rt.closing || this.#runtimes.get(botId) !== rt || !rt.connected) return;
-      if (this.#store.hasImportedMessages(botId)) {
-        this.#store.setKv(key, 'natural');
-        return;
-      }
-      void this.requestFullHistory(botId).catch((error) => {
-        this.#logger.warn?.(`[personal-whatsapp] full history request failed for ${botId}: ${error?.message ?? error}`);
-      });
-    }, 4_000);
-    timer.unref?.();
   }
 
   #handleDisconnect(botId, rt, { error, loggedOut } = {}) {

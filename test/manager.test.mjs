@@ -39,10 +39,6 @@ function makeSessionFactory(identity, onCreate, profiles = {}) {
         return Object.hasOwn(profiles, jid) ? profiles[jid] : null;
       },
       updateMediaMessage: async message => message,
-      sendPeerDataOperationMessage: async (pdo) => {
-        state.calls.push({ type: 'pdo', pdo });
-        return 'PDO_TEST_MSG';
-      },
       groupFetchAllParticipating: async () => ({}),
       groupMetadata: async jid => ({ id: jid, subject: 'Grup', desc: '', participants: [{ id: '1' }] }),
     };
@@ -224,14 +220,6 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
       sessions[0].state.handlers['chats.upsert']([{ id: upsertJid, name: '', unreadCount: 0 }]);
       sessions[0].state.handlers['contacts.update']([{ id: upsertJid, notify: 'Eka' }]);
       assert.equal(store.listChats(botId).find(chat => chat.jid === upsertJid).name, 'Eka');
-
-      // full history request uses PeerDataOperation FULL_HISTORY_SYNC_ON_DEMAND (6)
-      const historyRequest = await manager.requestFullHistory(botId);
-      assert.equal(historyRequest.ok, true);
-      const pdoCall = sessions[0].state.calls.find(call => call.type === 'pdo');
-      assert.equal(pdoCall.pdo.peerDataOperationRequestType, 6);
-      assert.equal(typeof pdoCall.pdo.fullHistorySyncOnDemandRequest.requestMetadata.requestId, 'string');
-      assert.equal(store.getKv(`history-requested:${botId}`) !== null, true);
 
       // reconnect swaps runtime
       queue.push(makeSessionFactory({ accountJid, name: 'Test Bot' }, s => s.resolveReady()));

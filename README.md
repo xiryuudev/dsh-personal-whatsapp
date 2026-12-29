@@ -18,6 +18,9 @@ eksternal maupun agent AI.
   saat pairing atau reconnect, Baileys memproses `messaging-history.set`
   (daftar chat, kontak/push name, pesan, dan unread count dari WhatsApp) serta
   event `chats.*` / `contacts.*` sehingga riwayat dan nama langsung muncul.
+  Catatan: akun yang ditautkan sebelum fitur ini ada perlu dihapus lalu
+  ditambahkan ulang lewat QR sekali, karena WhatsApp hanya mengirim bootstrap
+  riwayat saat perangkat baru ditautkan.
 - **Chat baru** — tombol **＋ New chat** di tab Chats membuka chat ke nomor
   telepon atau JID yang belum ada di history.
 - **Avatar** — foto profil diambil on-demand lewat

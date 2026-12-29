@@ -242,11 +242,6 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       return file;
     },
 
-    async requestHistory(botId) {
-      requireAccount(botId);
-      return manager.requestFullHistory(botId);
-    },
-
     async media(botId, { kind = '', limit, before } = {}) {
       requireAccount(botId);
       if (kind && !['image', 'video', 'audio', 'document', 'sticker'].includes(kind)) {
@@ -350,7 +345,6 @@ export function createService({ manager, store, settings, dataDir, version = '0.
           'POST /accounts/provision/:attemptId/cancel',
           'GET /accounts/:botId',
           'POST /accounts/:botId/reconnect',
-          'POST /accounts/:botId/history/request',
           'DELETE /accounts/:botId',
           'GET /accounts/:botId/chats?q=&limit=',
           'GET /accounts/:botId/chats/:jid/messages?limit=&before=',
