@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { cp, mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -7,6 +7,8 @@ import { build } from 'esbuild';
 const sourceDirectory = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(sourceDirectory, '../..');
 const outputPath = resolve(packageRoot, 'lib/index.js');
+const wasmSource = resolve(packageRoot, 'node_modules/baileys-core/dist/wasm');
+const wasmOutput = resolve(packageRoot, 'lib/wasm');
 
 await mkdir(dirname(outputPath), { recursive: true });
 await build({
@@ -32,4 +34,5 @@ await build({
   legalComments: 'eof',
 });
 
+await cp(wasmSource, wasmOutput, { recursive: true });
 console.log(`Wrote ${outputPath}`);
