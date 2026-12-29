@@ -80,6 +80,9 @@ const CSS = String.raw`
 .dpwa-chatlist { border-right: 1px solid var(--dsw-alias-border-l2, #e5e7eb); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .dpwa-chatlist-head { padding: 10px 10px 8px; border-bottom: 1px solid var(--dsw-alias-border-l1, #eef0f3); }
 .dpwa-chatlist-head .dpwa-input { width: 100%; }
+.dpwa-newchat-row { display: flex; margin-top: 8px; }
+.dpwa-newchat-form { display: flex; gap: 6px; margin-top: 8px; }
+.dpwa-newchat-form .dpwa-input { flex: 1 1 auto; min-width: 0; }
 .dpwa-chatlist-items { flex: 1 1 auto; overflow-y: auto; min-height: 0; }
 .dpwa-chatitem {
   width: 100%; border: 0; background: transparent; text-align: left; font: inherit; cursor: pointer;

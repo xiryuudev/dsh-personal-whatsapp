@@ -56,10 +56,13 @@ function normalizeIdentity(socket, authState) {
   if (!/^\d{5,32}@(s\.whatsapp\.net|lid)$/.test(accountJid ?? '')) {
     throw new Error('WhatsApp did not return a valid linked account');
   }
+  const candidateName = [source?.name, authState.creds.me?.name]
+    .find(value => typeof value === 'string' && value.trim() && value.trim() !== 'WhatsApp');
+  const fallbackName = /^\d+@s\.whatsapp\.net$/.test(accountJid)
+    ? `+${accountJid.split('@')[0]}` : 'WhatsApp';
   return {
     accountJid,
-    name: typeof source?.name === 'string' && source.name.trim()
-      ? source.name.trim().slice(0, 100) : 'WhatsApp',
+    name: candidateName ? candidateName.trim().slice(0, 100) : fallbackName,
   };
 }
 
@@ -141,8 +144,10 @@ export async function createWhatsappWebSession({
       browser: Browsers.macOS('DeepSeek Harness'),
       logger: SILENT_LOGGER,
       markOnlineOnConnect: false,
-      syncFullHistory: false,
-      shouldSyncHistoryMessage: () => false,
+      // Personal dashboard: pull recent/full history and push names so chats,
+      // unread counts and contacts appear right after pairing (and on reconnect).
+      syncFullHistory: true,
+      shouldSyncHistoryMessage: () => true,
       getMessage: async () => undefined,
       generateHighQualityLinkPreview: false,
     });

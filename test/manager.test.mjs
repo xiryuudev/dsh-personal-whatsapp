@@ -179,6 +179,48 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
       assert.equal(await manager.getAvatar(botId, noAvatarJid), null);
       assert.equal(sessions[0].state.profileCalls.filter(jid => jid === noAvatarJid).length, 1);
 
+      // history sync populates chats, contacts, messages and WhatsApp unread counts
+      const historyJid = '628333333333@s.whatsapp.net';
+      const historyHandler = sessions[0].state.handlers['messaging-history.set'];
+      assert.equal(typeof historyHandler, 'function');
+      const historyMessage = (id, text, offset) => ({
+        key: { remoteJid: historyJid, fromMe: false, id },
+        message: { conversation: text },
+        messageTimestamp: nowSec - offset,
+        status: 1,
+      });
+      historyHandler({
+        syncType: 'RECENT',
+        contacts: [{ id: historyJid, name: 'Charlie' }, { id: '628444444444@s.whatsapp.net', notify: 'Dina' }],
+        chats: [{
+          id: historyJid, unreadCount: 2, conversationTimestamp: nowSec,
+        }, {
+          id: '628444444444@s.whatsapp.net', unreadCount: 0, conversationTimestamp: nowSec - 50,
+        }],
+        messages: [
+          historyMessage('H1', 'satu', 30),
+          historyMessage('H2', 'dua', 20),
+          historyMessage('H3', 'tiga', 10),
+        ],
+      });
+      const historyChats = store.listChats(botId);
+      const charlieChat = historyChats.find(chat => chat.jid === historyJid);
+      assert.equal(charlieChat.name, 'Charlie');
+      assert.equal(charlieChat.unreadCount, 2);
+      const dinaChat = historyChats.find(chat => chat.jid === '628444444444@s.whatsapp.net');
+      assert.equal(dinaChat.name, 'Dina');
+      const historyMessages = store.listMessages(botId, historyJid, { limit: 10 }).messages;
+      assert.deepEqual(historyMessages.map(m => m.id), ['H1', 'H2', 'H3']);
+      assert.deepEqual(historyMessages.map(m => m.isRead), [true, false, false]);
+      assert.equal(historyMessages.every(m => m.imported), true);
+      assert.equal(store.listContacts(botId, { q: 'charlie' })[0].name, 'Charlie');
+
+      // chats.upsert + contacts.update keep names fresh for a new chat with no history
+      const upsertJid = '628555555555@s.whatsapp.net';
+      sessions[0].state.handlers['chats.upsert']([{ id: upsertJid, name: '', unreadCount: 0 }]);
+      sessions[0].state.handlers['contacts.update']([{ id: upsertJid, notify: 'Eka' }]);
+      assert.equal(store.listChats(botId).find(chat => chat.jid === upsertJid).name, 'Eka');
+
       // reconnect swaps runtime
       queue.push(makeSessionFactory({ accountJid, name: 'Test Bot' }, s => s.resolveReady()));
       await manager.reconnectAccount(botId);

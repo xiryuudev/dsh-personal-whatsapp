@@ -24,8 +24,8 @@ const SEND_TIMEOUT_MS = 60_000;
 const MEDIA_DOWNLOAD_TIMEOUT_MS = 90_000;
 const PROVISION_TTL_MS = 60_000;
 const PROVISION_POLL_MS = 2_000;
-const AVATAR_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const AVATAR_NEGATIVE_TTL_MS = 10 * 60 * 1000;
+const AVATAR_TTL_MS = 60 * 60 * 1000;
+const AVATAR_NEGATIVE_TTL_MS = 5 * 60 * 1000;
 const AVATAR_FETCH_TIMEOUT_MS = 15_000;
 const MEDIA_TYPES = new Set(['image', 'video', 'audio', 'document', 'sticker']);
 const JID_PATTERN = /^[A-Za-z0-9._:@-]{3,128}$/;
@@ -316,19 +316,11 @@ export class WhatsappManager {
         }
       });
     };
-    const upsertContacts = (contacts) => {
-      if (!Array.isArray(contacts)) return;
-      for (const contact of contacts) {
-        if (!contact?.id) continue;
-        const name = contact.name || contact.verifiedName || '';
-        const notify = contact.notify || '';
-        if (!name && !notify) continue;
-        this.#store.upsertContact(botId, contact.id, { name, notifyName: notify });
-        if (name) this.#store.setChatName(botId, contact.id, name);
-      }
-    };
-    guard('contacts.upsert', upsertContacts);
-    guard('contacts.update', upsertContacts);
+    guard('contacts.upsert', contacts => this.#ingestContacts(botId, contacts));
+    guard('contacts.update', contacts => this.#ingestContacts(botId, contacts));
+    guard('chats.upsert', chats => this.#upsertChats(botId, chats));
+    guard('chats.update', chats => this.#updateChats(botId, chats));
+    guard('messaging-history.set', payload => this.#handleHistorySet(botId, rt, payload));
     const upsertGroups = (groups) => {
       if (!Array.isArray(groups)) return;
       for (const group of groups) {
@@ -344,6 +336,90 @@ export class WhatsappManager {
     guard('groups.update', upsertGroups);
   }
 
+  #ingestContacts(botId, contacts) {
+    if (!Array.isArray(contacts)) return;
+    for (const contact of contacts) {
+      if (!contact?.id) continue;
+      const name = [contact.name, contact.verifiedName]
+        .find(value => typeof value === 'string' && value.trim())?.trim() ?? '';
+      const notify = typeof contact.notify === 'string' ? contact.notify.trim() : '';
+      if (!name && !notify) continue;
+      const ids = new Set();
+      for (const candidate of [contact.id, contact.lid, contact.phoneNumber]) {
+        if (typeof candidate === 'string' && JID_PATTERN.test(candidate)) ids.add(candidate);
+      }
+      for (const id of ids) {
+        this.#store.upsertContact(botId, id, { name, notifyName: notify });
+        if (name) this.#store.setChatName(botId, id, name);
+      }
+    }
+  }
+
+  #chatNameOf(chat) {
+    return [chat?.name, chat?.displayName, chat?.subject]
+      .find(value => typeof value === 'string' && value.trim())?.trim() ?? '';
+  }
+
+  #applyChatMetadata(botId, chat, { includeUnread = false } = {}) {
+    if (!chat?.id || chat.id === 'status@broadcast' || chat.id.endsWith('@newsletter')) return false;
+    const kind = chat.id.endsWith('@g.us') ? 'group' : 'direct';
+    const name = this.#chatNameOf(chat);
+    if (kind === 'group' && name) this.#store.upsertGroup(botId, chat.id, { subject: name });
+    const seconds = Number(chat.conversationTimestamp);
+    const timestamp = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined;
+    const unreadCount = includeUnread && Number.isFinite(Number(chat.unreadCount))
+      ? Math.max(0, Math.floor(Number(chat.unreadCount))) : undefined;
+    this.#store.applyChatMeta(botId, chat.id, {
+      kind,
+      name,
+      archived: typeof chat.archived === 'boolean' ? chat.archived : undefined,
+      pinned: typeof chat.pinned === 'boolean' ? chat.pinned : undefined,
+      timestamp,
+      unreadCount,
+    });
+    return true;
+  }
+
+  #upsertChats(botId, chats) {
+    if (!Array.isArray(chats)) return;
+    for (const chat of chats) this.#applyChatMetadata(botId, chat, { includeUnread: true });
+  }
+
+  #updateChats(botId, chats) {
+    if (!Array.isArray(chats)) return;
+    for (const chat of chats) this.#applyChatMetadata(botId, chat, { includeUnread: true });
+  }
+
+  #handleHistorySet(botId, rt, payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const bot = this.#configStore.get(botId);
+    const accountJid = rt.identity?.accountJid ?? bot?.accountJid ?? '';
+    const chats = Array.isArray(payload.chats) ? payload.chats : [];
+    const contacts = Array.isArray(payload.contacts) ? payload.contacts : [];
+    const messages = Array.isArray(payload.messages) ? payload.messages : [];
+    if (contacts.length > 0) this.#ingestContacts(botId, contacts);
+    let inserted = 0;
+    for (const raw of messages) {
+      try {
+        const normalized = normalizeMessage(raw, { botId, accountJid });
+        if (!normalized) continue;
+        const fresh = this.#store.recordMessage({ ...normalized, isRead: true, imported: true });
+        if (fresh) inserted += 1;
+      } catch (error) {
+        this.#logger.warn?.(`[personal-whatsapp] history message skipped: ${error?.message ?? error}`);
+      }
+    }
+    let chatCount = 0;
+    for (const chat of chats) {
+      if (!this.#applyChatMetadata(botId, chat)) continue;
+      this.#store.applyHistoryUnread(botId, chat.id, Number(chat.unreadCount ?? 0));
+      chatCount += 1;
+    }
+    this.#logger.info?.(
+      `[personal-whatsapp] history sync (${payload.syncType ?? '?'}) ${botId}: ${chatCount} chats, ${inserted} new messages, ${contacts.length} contacts`,
+    );
+  }
+
   async #onReady(botId, rt, session, identity) {
     if (rt.closing || this.#closed || this.#runtimes.get(botId) !== rt) return;
     rt.connected = true;
@@ -357,10 +433,19 @@ export class WhatsappManager {
     const bot = this.#configStore.get(botId);
     if (bot) {
       try {
-        await this.#configStore.save({ ...bot, connectedAt: rt.connectedAt });
+        let botName = bot.name || '';
+        const identityName = typeof identity?.name === 'string'
+          && identity.name.trim() && identity.name.trim() !== 'WhatsApp' ? identity.name.trim() : '';
+        if (!botName || botName === 'WhatsApp') {
+          const phoneName = /^\d+@s\.whatsapp\.net$/.test(bot.accountJid ?? '')
+            ? `+${bot.accountJid.split('@')[0]}` : '';
+          botName = identityName || phoneName || botName || 'WhatsApp';
+        }
+        const nextBot = { ...bot, connectedAt: rt.connectedAt, ...(botName !== bot.name ? { name: botName } : {}) };
+        await this.#configStore.save(nextBot);
         this.#store.upsertAccount({
           botId,
-          name: bot.name,
+          name: botName,
           accountJid: bot.accountJid,
           authDirectory: bot.authDirectory,
           createdAt: bot.createdAt,
@@ -790,21 +875,25 @@ export class WhatsappManager {
       if (!existsSync(filePath)) return null;
       let mimetype = 'image/jpeg';
       let fetchedAt = 0;
+      let sourceUrl = '';
       try {
         const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
         if (typeof meta.mimetype === 'string' && meta.mimetype.startsWith('image/')) mimetype = meta.mimetype;
         if (Number.isFinite(meta.fetchedAt)) fetchedAt = meta.fetchedAt;
+        if (typeof meta.sourceUrl === 'string') sourceUrl = meta.sourceUrl;
       } catch {
         // treat missing meta as stale cache
       }
-      return { path: filePath, mimetype, size: statSync(filePath).size, fetchedAt };
+      return { path: filePath, mimetype, sourceUrl, size: statSync(filePath).size, fetchedAt };
     };
     const cached = readCached();
     if (cached && Date.now() - cached.fetchedAt < AVATAR_TTL_MS) {
       return { path: cached.path, mimetype: cached.mimetype, size: cached.size };
     }
     const negativeUntil = this.#avatarNegative.get(key);
-    if (negativeUntil && negativeUntil > Date.now()) return null;
+    if (negativeUntil && negativeUntil > Date.now()) {
+      return cached ? { path: cached.path, mimetype: cached.mimetype, size: cached.size } : null;
+    }
     const rt = this.#runtimes.get(botId);
     const sock = rt?.connected ? rt.session?.socket : null;
     if (!sock || typeof sock.profilePictureUrl !== 'function') {
@@ -827,6 +916,13 @@ export class WhatsappManager {
         if (existsSync(metaPath)) { try { rmSync(metaPath, { force: true }); } catch { /* ignore */ } }
         return null;
       }
+      // Same picture URL as before: picture unchanged, just extend the cache.
+      if (stale && stale.sourceUrl === url) {
+        writeFileSync(metaPath, `${JSON.stringify({
+          mimetype: stale.mimetype, fetchedAt: Date.now(), sourceUrl: url,
+        })}\n`, { mode: 0o600 });
+        return { path: stale.path, mimetype: stale.mimetype, size: stale.size };
+      }
       try {
         const response = await withTimeout(
           Promise.resolve(this.#fetchImpl(url, { signal: AbortSignal.timeout(AVATAR_FETCH_TIMEOUT_MS) })),
@@ -839,7 +935,7 @@ export class WhatsappManager {
         const buffer = Buffer.from(await response.arrayBuffer());
         if (buffer.length === 0 || buffer.length > 10 * 1024 * 1024) throw new Error('avatar size invalid');
         writeFileSync(filePath, buffer, { mode: 0o600 });
-        writeFileSync(metaPath, `${JSON.stringify({ mimetype, fetchedAt: Date.now() })}\n`, { mode: 0o600 });
+        writeFileSync(metaPath, `${JSON.stringify({ mimetype, fetchedAt: Date.now(), sourceUrl: url })}\n`, { mode: 0o600 });
         return { path: filePath, mimetype, size: buffer.length };
       } catch (error) {
         if (stale) return { path: stale.path, mimetype: stale.mimetype, size: stale.size };
@@ -969,11 +1065,15 @@ export class WhatsappManager {
       }
       botId = deriveWhatsappBotId(identity.accountJid);
       const nowIso = new Date().toISOString();
+      const identityName = typeof identity.name === 'string'
+        && identity.name.trim() && identity.name.trim() !== 'WhatsApp' ? identity.name.trim() : '';
+      const phoneName = /^\d+@s\.whatsapp\.net$/.test(identity.accountJid)
+        ? `+${identity.accountJid.split('@')[0]}` : '';
       const bot = {
         botId,
         accountJid: identity.accountJid,
         authDirectory: attempt.authDirectory,
-        name: identity.name || `WhatsApp ${maskWhatsappAccount(identity.accountJid)}`,
+        name: identityName || phoneName || `WhatsApp ${maskWhatsappAccount(identity.accountJid)}`,
         createdAt: nowIso,
         connectedAt: nowIso,
         accessMode: 'open',

@@ -19,11 +19,15 @@ kedaluwarsa/tidak tersedia.
 
 ## Aturan read
 
-- Pesan masuk **tidak pernah** otomatis ditandai dibaca.
+- Pesan masuk live **tidak pernah** otomatis ditandai dibaca.
+- Riwayat dari WhatsApp history sync disimpan sesuai `unreadCount` chat dari
+  WhatsApp (hanya pesan terakhir yang belum dibaca yang ditandai unread).
 - `GET /chats/:jid/messages`, `GET /media`, `GET /search` tidak mengubah status
   read.
 - Read hanya berubah lewat `POST /chats/:jid/read` dan saat chat dibuka di
   dashboard (dashboard memanggil endpoint yang sama).
+- `POST /chats/:jid/messages` menerima JID apa pun (termasuk nomor yang belum
+  pernah ada di history) untuk memulai chat baru.
 
 ## Accounts
 
@@ -118,7 +122,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | GET | `/accounts/:botId/contacts?q=&limit=300` | Kontak + grup (gabungan, terurut nama) |
 | GET | `/accounts/:botId/groups?q=` | Hanya grup |
 | GET | `/accounts/:botId/groups/:jid` | Metadata grup (live dari WA bila terhubung, fallback cache) |
-| GET | `/accounts/:botId/avatars/:jid` | Foto profil chat/kontak/grup (on-demand, di-cache 7 hari di `media/<botId>/avatars/`; `404 no-avatar` kalau tidak ada) |
+| GET | `/accounts/:botId/avatars/:jid` | Foto profil chat/kontak/grup (on-demand, cache 1 jam di `media/<botId>/avatars/`; URL berubah → otomatis ambil ulang; `404 no-avatar` kalau tidak ada) |
 
 ## Settings
 

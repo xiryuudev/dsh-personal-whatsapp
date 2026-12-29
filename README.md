@@ -14,6 +14,15 @@ eksternal maupun agent AI.
 - **Read rules** — tidak ada auto-read. Pesan masuk tetap unread; read hanya
   berubah saat chat dibuka di dashboard atau `POST .../read` dipanggil
   eksplisit lewat RPC.
+- **History sync** — `syncFullHistory` + `shouldSyncHistoryMessage` aktif:
+  saat pairing atau reconnect, Baileys memproses `messaging-history.set`
+  (daftar chat, kontak/push name, pesan, dan unread count dari WhatsApp) serta
+  event `chats.*` / `contacts.*` sehingga riwayat dan nama langsung muncul.
+- **Chat baru** — tombol **＋ New chat** di tab Chats membuka chat ke nomor
+  telepon atau JID yang belum ada di history.
+- **Avatar** — foto profil diambil on-demand lewat
+  `/accounts/:botId/avatars/:jid`, di-cache 1 jam, dan otomatis divalidasi
+  ulang bila URL foto berubah.
 - **Media** — kirim gambar/video/audio/voice note/dokumen/sticker; media masuk
   diunduh on-demand dan di-cache ke disk.
 - **Penyimpanan lokal** — SQLite (`node:sqlite`) + file media di

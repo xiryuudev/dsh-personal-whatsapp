@@ -220,6 +220,61 @@ export class Store {
     return chatFromRow(this.#db.prepare('SELECT * FROM chats WHERE bot_id = ? AND jid = ?').get(botId, jid));
   }
 
+  applyChatMeta(botId, jid, meta = {}) {
+    const now = Date.now();
+    const kind = meta.kind ?? (jid.endsWith('@g.us') ? 'group' : 'direct');
+    this.ensureChat(botId, jid, kind, meta.name ?? '', meta.timestamp ?? now);
+    if (meta.name) this.setChatName(botId, jid, meta.name);
+    const sets = [];
+    const params = [];
+    if (meta.archived !== undefined && meta.archived !== null) {
+      sets.push('archived = ?');
+      params.push(meta.archived ? 1 : 0);
+    }
+    if (meta.pinned !== undefined && meta.pinned !== null) {
+      sets.push('pinned = ?');
+      params.push(meta.pinned ? 1 : 0);
+    }
+    if (Number.isFinite(meta.unreadCount)) {
+      sets.push('unread_count = ?');
+      params.push(Math.max(0, Math.floor(meta.unreadCount)));
+    }
+    if (Number.isFinite(meta.timestamp)) {
+      sets.push('last_message_at = CASE WHEN last_message_at IS NULL OR last_message_at < ? THEN ? ELSE last_message_at END');
+      params.push(meta.timestamp, meta.timestamp);
+    }
+    if (sets.length > 0) {
+      this.#db.prepare(`UPDATE chats SET ${sets.join(', ')}, updated_at = ? WHERE bot_id = ? AND jid = ?`)
+        .run(...params, now, botId, jid);
+    }
+  }
+
+  /**
+   * Apply a chat's unreadCount from WhatsApp history sync: history messages are
+   * inserted read, then the last N incoming history messages become unread.
+   * Live unread messages are left untouched.
+   */
+  applyHistoryUnread(botId, chatJid, count) {
+    const wanted = Math.max(0, Math.floor(Number(count) || 0));
+    this.#db.prepare(`
+      UPDATE messages SET is_read = 1
+      WHERE bot_id = ? AND chat_jid = ? AND from_me = 0 AND imported = 1 AND deleted = 0
+    `).run(botId, chatJid);
+    if (wanted > 0) {
+      const rows = this.#db.prepare(`
+        SELECT rowid AS rid FROM messages
+        WHERE bot_id = ? AND chat_jid = ? AND from_me = 0 AND imported = 1 AND deleted = 0
+        ORDER BY timestamp DESC, received_at DESC LIMIT ?
+      `).all(botId, chatJid, wanted);
+      const placeholders = rows.map(() => '?').join(',');
+      if (rows.length > 0) {
+        this.#db.prepare(`UPDATE messages SET is_read = 0 WHERE rowid IN (${placeholders})`)
+          .run(...rows.map(row => row.rid));
+      }
+    }
+    this.recomputeChat(botId, chatJid);
+  }
+
   listChats(botId, { q = '', limit = 200 } = {}) {
     const capped = Math.min(Math.max(Number(limit) || 200, 1), 1000);
     const params = [botId];
@@ -235,7 +290,9 @@ export class Store {
     const rows = this.#db.prepare(`
       SELECT c.*, COALESCE(
         NULLIF(c.name, ''),
-        (SELECT ct.name FROM contacts ct WHERE ct.bot_id = c.bot_id AND ct.jid = c.jid AND ct.name <> ''),
+        (SELECT COALESCE(NULLIF(ct.name, ''), NULLIF(ct.notify_name, '')) FROM contacts ct
+          WHERE ct.bot_id = c.bot_id AND ct.jid = c.jid
+            AND (ct.name <> '' OR ct.notify_name <> '')),
         (SELECT g.subject FROM groups g WHERE g.bot_id = c.bot_id AND g.jid = c.jid AND g.subject <> ''),
         ''
       ) AS display_name
@@ -325,6 +382,24 @@ export class Store {
     return messageFromRow(this.getMessageRow(botId, chatJid, id));
   }
 
+  #withSenderNames(rows) {
+    const cache = new Map();
+    return rows.map((row) => {
+      if (!row || row.from_me === 1 || row.sender_name || !row.sender_id) return row;
+      const key = `${row.bot_id}:${row.sender_id}`;
+      let name = cache.get(key);
+      if (name === undefined) {
+        const found = this.#db.prepare(`
+          SELECT COALESCE(NULLIF(name, ''), NULLIF(notify_name, '')) AS n
+          FROM contacts WHERE bot_id = ? AND jid = ?
+        `).get(row.bot_id, row.sender_id);
+        name = found?.n || '';
+        cache.set(key, name);
+      }
+      return name ? { ...row, sender_name: name } : row;
+    });
+  }
+
   listMessages(botId, chatJid, { limit = 50, before = null } = {}) {
     const capped = Math.min(Math.max(Number(limit) || 50, 1), 500);
     let rows;
@@ -339,16 +414,17 @@ export class Store {
         ORDER BY timestamp DESC, received_at DESC LIMIT ?
       `).all(botId, chatJid, Number(before), capped + 1);
     }
+    rows = this.#withSenderNames(rows);
     const hasMore = rows.length > capped;
     const slice = rows.slice(0, capped).reverse();
     return { messages: slice.map(messageFromRow), hasMore };
   }
 
   exportMessages(botId, chatJid, limit = 5000) {
-    const rows = this.#db.prepare(`
+    const rows = this.#withSenderNames(this.#db.prepare(`
       SELECT * FROM messages WHERE bot_id = ? AND chat_jid = ? AND deleted = 0
       ORDER BY timestamp ASC, received_at ASC LIMIT ?
-    `).all(botId, chatJid, limit);
+    `).all(botId, chatJid, limit));
     return rows.map(messageFromRow);
   }
 
@@ -419,11 +495,11 @@ export class Store {
       params.push(Number(before));
     }
     params.push(capped + 1);
-    const rows = this.#db.prepare(`
+    const rows = this.#withSenderNames(this.#db.prepare(`
       SELECT m.*, c.name AS chat_name FROM messages m
       LEFT JOIN chats c ON c.bot_id = m.bot_id AND c.jid = m.chat_jid
       WHERE ${where} ORDER BY m.timestamp DESC, m.received_at DESC LIMIT ?
-    `).all(...params);
+    `).all(...params));
     const hasMore = rows.length > capped;
     return {
       messages: rows.slice(0, capped).map(row => {
@@ -440,13 +516,13 @@ export class Store {
     if (!term) return [];
     const like = `%${term.replace(/[%_]/g, ch => `\\${ch}`)}%`;
     const capped = Math.min(Math.max(Number(limit) || 50, 1), 200);
-    const rows = this.#db.prepare(`
+    const rows = this.#withSenderNames(this.#db.prepare(`
       SELECT m.*, c.name AS chat_name FROM messages m
       LEFT JOIN chats c ON c.bot_id = m.bot_id AND c.jid = m.chat_jid
       WHERE m.bot_id = ? AND m.deleted = 0
         AND (m.text LIKE ? ESCAPE '\\' OR m.sender_name LIKE ? ESCAPE '\\' OR m.media_name LIKE ? ESCAPE '\\')
       ORDER BY m.timestamp DESC LIMIT ?
-    `).all(botId, like, like, like, capped);
+    `).all(botId, like, like, like, capped));
     return rows.map(row => ({ ...messageFromRow(row), chatName: row.chat_name || row.chat_jid }));
   }
 

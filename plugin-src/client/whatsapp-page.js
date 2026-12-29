@@ -66,6 +66,15 @@ function defaultKindForFile(file) {
   if (type.startsWith('audio/')) return 'audio';
   return 'document';
 }
+function normalizeChatTarget(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  if (text.includes('@')) return /^[A-Za-z0-9._:@-]{3,128}$/.test(text) ? text : null;
+  const digits = text.replace(/[^\d]/g, '');
+  if (digits.length < 5 || digits.length > 16) return null;
+  const normalized = digits.startsWith('0') ? `62${digits.slice(1)}` : digits;
+  return `${normalized}@s.whatsapp.net`;
+}
 function mergeLatest(previous, latest) {
   if (!latest.length) return previous;
   const oldestLatest = latest[0].timestamp;
@@ -83,21 +92,33 @@ function Avatar({ name, jid, group, accountId }) {
       return undefined;
     }
     let cancelled = false;
-    let objectUrl = null;
-    setUrl(null);
-    (async () => {
+    let currentUrl = null;
+    const load = async () => {
       try {
         const blob = await api.blob(`/accounts/${accountId}/avatars/${encodeURIComponent(jid)}`);
         if (cancelled) return;
-        objectUrl = URL.createObjectURL(blob);
-        setUrl(objectUrl);
+        const nextUrl = URL.createObjectURL(blob);
+        if (currentUrl) URL.revokeObjectURL(currentUrl);
+        currentUrl = nextUrl;
+        setUrl(nextUrl);
       } catch {
-        // No profile picture (or account offline) — keep the initials.
+        // No profile picture (or account offline) — keep the current image or initials.
       }
-    })();
+    };
+    setUrl(null);
+    void load();
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void load();
+    }, 5 * 60 * 1000);
+    const onFocus = () => { if (document.visibilityState === 'visible') void load(); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
     return () => {
       cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+      if (currentUrl) URL.revokeObjectURL(currentUrl);
     };
   }, [accountId, jid]);
   return h('div', { className: cx('dpwa-avatar', group && 'is-group'), 'aria-hidden': true },
@@ -189,6 +210,8 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast }) {
   const [chatsLoading, setChatsLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [debounced, setDebounced] = useState('');
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [newChatValue, setNewChatValue] = useState('');
   const [selected, setSelected] = useState(null);
   const [messages, setMessages] = useState([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
@@ -261,6 +284,18 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast }) {
     }
     void loadChats(true);
   }, [account?.botId, loadChats]);
+
+  const submitNewChat = useCallback(async () => {
+    const jid = normalizeChatTarget(newChatValue);
+    if (!jid) {
+      onToast(t('chat.invalidNumber'));
+      return;
+    }
+    const name = jid.endsWith('@s.whatsapp.net') ? `+${jid.split('@')[0]}` : jid;
+    setNewChatOpen(false);
+    setNewChatValue('');
+    await openChat({ jid, name, kind: jid.endsWith('@g.us') ? 'group' : 'direct' });
+  }, [newChatValue, openChat, onToast, t]);
 
   useEffect(() => {
     if (!openRequest || !account) return;
@@ -511,7 +546,33 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast }) {
           placeholder: t('chat.search'),
           'aria-label': t('chat.search'),
           onChange: event => setQuery(event.target.value),
-        })),
+        }),
+        h('div', { className: 'dpwa-newchat-row' },
+          h('button', {
+            type: 'button',
+            className: 'dpwa-btn is-small',
+            'aria-expanded': newChatOpen,
+            onClick: () => setNewChatOpen(open => !open),
+          }, `＋ ${t('chat.newChat')}`)),
+        newChatOpen ? h('form', {
+          className: 'dpwa-newchat-form',
+          onSubmit: (event) => { event.preventDefault(); void submitNewChat(); },
+        },
+        h('input', {
+          className: 'dpwa-input',
+          autoFocus: true,
+          value: newChatValue,
+          placeholder: t('chat.numberPlaceholder'),
+          'aria-label': t('chat.numberPlaceholder'),
+          onChange: event => setNewChatValue(event.target.value),
+        }),
+        h('button', {
+          type: 'submit', className: 'dpwa-btn is-small is-primary', disabled: !newChatValue.trim(),
+        }, t('chat.openChat')),
+        h('button', {
+          type: 'button', className: 'dpwa-btn is-small',
+          onClick: () => { setNewChatOpen(false); setNewChatValue(''); },
+        }, t('common.cancel'))) : null),
       h('div', { className: 'dpwa-chatlist-items' },
         chatsLoading && chats.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
         !chatsLoading && chats.length === 0 ? h('div', { className: 'dpwa-empty' }, t('chat.noChats')) : null,
