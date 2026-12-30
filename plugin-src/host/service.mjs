@@ -331,6 +331,13 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       return manager.deleteStatus(botId, id);
     },
 
+    async replyStatus(botId, id, payload) {
+      requireAccount(botId);
+      if (typeof id !== 'string' || !MESSAGE_ID_PATTERN.test(id)) throw badRequest('statusId tidak valid');
+      if (!isRecord(payload)) throw badRequest('Body harus berupa objek JSON');
+      return manager.replyStatus(botId, id, { text: payload.text });
+    },
+
     async viewStatus(botId, id) {
       requireAccount(botId);
       if (typeof id !== 'string' || !MESSAGE_ID_PATTERN.test(id)) throw badRequest('statusId tidak valid');

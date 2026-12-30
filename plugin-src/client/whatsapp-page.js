@@ -5,6 +5,7 @@ import bgThread from './assets/bg-thread.webp';
 import { api } from './api.js';
 import { NS } from './locale.js';
 import { EmojiPicker, QUICK_REACTIONS } from './emoji-picker.js';
+import { PanelOrnaments } from './ornaments.js';
 import {
   IconArchive, IconAttach, IconBack, IconCamera, IconChat, IconChevron, IconCheck, IconClose,
   IconContacts, IconDownload, IconEdit, IconEmoji, IconInfo, IconMedia, IconMore, IconPin,
@@ -540,6 +541,7 @@ function StatusViewer({ t, accountId, groups, startIndex, onClose, onViewed, onR
   },
   h('div', { className: 'dpwa-status-card' },
     h('div', { className: 'dpwa-status-card-bg', 'aria-hidden': true }),
+    h(PanelOrnaments, { variant: 'viewer' }),
     h('div', { className: 'dpwa-status-progress' },
       items.map((entry, index) => h('span', {
         key: entry.id,
@@ -560,7 +562,13 @@ function StatusViewer({ t, accountId, groups, startIndex, onClose, onViewed, onR
     h('div', { className: 'dpwa-status-actions' },
       !item.fromMe ? h('button', {
         type: 'button', className: 'dpwa-btn is-small is-glass',
-        onClick: () => onReply?.({ jid: group.senderId, name: group.senderName || shortJid(group.senderId) }),
+        onClick: () => onReply?.({
+          jid: group.senderId,
+          name: group.senderName || shortJid(group.senderId),
+          statusId: item.id,
+          text: item.text || '',
+          type: item.type,
+        }),
       }, h(IconReply, { size: 14 }), ` ${t('status.reply')}`) : null,
       item.fromMe ? h('button', {
         type: 'button', className: 'dpwa-btn is-small is-danger',
@@ -729,6 +737,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState(null);
+  const [statusReply, setStatusReply] = useState(null);
   const [pendingFile, setPendingFile] = useState(null);
   const [sending, setSending] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -802,6 +811,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     setHasMore(false);
     setDraft('');
     setReplyTo(null);
+    setStatusReply(null);
     setPendingFile(null);
     setEditingId(null);
     setEditDraft('');
@@ -819,7 +829,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     setMenuJid(null);
   }, [account?.botId]);
 
-  const openChat = useCallback(async (chat) => {
+  const openChat = useCallback(async (chat, { statusReply: initialStatusReply = null } = {}) => {
     if (!account || !chat?.jid) return;
     const unread = Number(chat.unreadCount) || 0;
     nearBottomRef.current = unread === 0;
@@ -837,6 +847,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     });
     setDraft('');
     setReplyTo(null);
+    setStatusReply(initialStatusReply || null);
     setPendingFile(null);
     setEditingId(null);
     setEditDraft('');
@@ -955,7 +966,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   useEffect(() => {
     if (!openRequest || !account) return;
     if (openRequest.botId && openRequest.botId !== account.botId) return;
-    void openChat(openRequest.chat);
+    void openChat(openRequest.chat, { statusReply: openRequest.statusReply || null });
     onOpenRequestHandled?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest?.nonce, account?.botId]);
@@ -1275,6 +1286,13 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
             ptt: pendingFile.kind === 'audio' ? pendingFile.ptt === true : false,
           },
         });
+      } else if (statusReply) {
+        const result = await api.request(`/accounts/${account.botId}/statuses/${encodeURIComponent(statusReply.id)}/reply`, {
+          method: 'POST', body: { text },
+        });
+        if (result?.chatJid) {
+          setSelected(previous => (previous ? { ...previous, jid: result.chatJid } : previous));
+        }
       } else {
         const activeMentions = pendingMentions.filter(jid => text.includes(`@${String(jid).split('@')[0]}`));
         await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages`, {
@@ -1285,6 +1303,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
       setDraft('');
       setPendingFile(null);
       setReplyTo(null);
+      setStatusReply(null);
       setMentionState(null);
       setPendingMentions([]);
       nearBottomRef.current = true;
@@ -1298,7 +1317,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     } finally {
       setSending(false);
     }
-  }, [account?.botId, selectedJid, sending, draft, pendingFile, replyTo, pendingMentions, loadLatest, loadChats, onToast, t]);
+  }, [account?.botId, selectedJid, sending, draft, pendingFile, replyTo, statusReply, pendingMentions, loadLatest, loadChats, onToast, t]);
 
   const deleteMessage = useCallback(async (message) => {
     if (!account || !selectedJid) return;
@@ -1584,6 +1603,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     onMouseDown: (event) => { if (event.target === event.currentTarget) setQuickOpen(false); },
   },
   h('div', { className: 'dpwa-quick', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('chat.quickSwitch') },
+    h(PanelOrnaments, { variant: 'quick' }),
     h('div', { className: 'dpwa-quick-head' },
       h(IconSearch, { size: 16 }),
       h('input', {
@@ -1640,6 +1660,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
 
   return h('div', { className: 'dpwa-chats' },
     h('aside', { className: cx('dpwa-chatlist', selected && 'has-selection') },
+      h(PanelOrnaments, { variant: 'chatlist' }),
       h('div', { className: 'dpwa-chatlist-head' },
         h('div', { className: 'dpwa-chatlist-title-row' },
           h('h2', { className: 'dpwa-chatlist-title' }, t('tab.chats')),
@@ -1697,10 +1718,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         h('div', { className: 'dpwa-thread-empty-title' }, t('title')),
         h('div', { className: 'dpwa-thread-empty-sub' }, t('chat.empty')),
         h('div', { className: 'dpwa-thread-empty-hint' }, t('chat.emptyHint'))) : h(React.Fragment, null,
-        h(CornerFlourish, { className: 'is-tl' }),
-        h(CornerFlourish, { className: 'is-tr' }),
-        h(CornerFlourish, { className: 'is-bl' }),
-        h(CornerFlourish, { className: 'is-br' }),
+        h(PanelOrnaments, { variant: 'thread' }),
         h('header', { className: 'dpwa-thread-head' },
           h(Avatar, { name: selected.name, jid: selected.jid, group: isGroup, accountId: account.botId }),
           h('div', { className: 'dpwa-thread-title' },
@@ -1766,6 +1784,9 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         }, h('span', { 'aria-hidden': true }, '↓')) : null,
         infoOpen ? h(ChatInfoDrawer, { t, account, chat: selected, onClose: () => setInfoOpen(false) }) : null,
         h('footer', { className: 'dpwa-composer' },
+          statusReply ? h('div', { className: 'dpwa-reply-banner is-status-reply' },
+            h('span', null, `${t('status.replyingStatus')}: ${statusReply.text || statusReply.type || statusReply.id}`),
+            h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => setStatusReply(null) }, t('chat.cancelReply'))) : null,
           replyTo ? h('div', { className: 'dpwa-reply-banner' },
             h('span', null, `${t('chat.replyingTo')}: ${replyTo.text || replyTo.id}`),
             h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => setReplyTo(null) }, t('chat.cancelReply'))) : null,
@@ -1963,6 +1984,7 @@ function StatusTab({ t, account, onToast, onOpenChat }) {
       h('h2', { className: 'dpwa-panel-title' }, t('status.title')),
       h('button', { type: 'button', className: 'dpwa-btn is-small is-glass', onClick: () => void load(false) }, t('common.refresh'))),
     h('section', { className: 'dpwa-status-composer' },
+      h(PanelOrnaments, { variant: 'composer' }),
       h('div', { className: 'dpwa-status-composer-head' },
         h(IconStatus, { size: 18 }),
         h('strong', null, t('status.updateTitle')),
@@ -2013,7 +2035,15 @@ function StatusTab({ t, account, onToast, onOpenChat }) {
       startIndex: viewer.index,
       onClose: () => setViewer(null),
       onViewed: markViewed,
-      onReply: (target) => { setViewer(null); onOpenChat?.(target); },
+      onReply: (target) => {
+        setViewer(null);
+        onOpenChat?.({
+          jid: target.jid,
+          name: target.name,
+          kind: 'direct',
+          statusReply: { id: target.statusId, text: target.text, type: target.type, senderName: target.name },
+        });
+      },
       onDelete: deleteStatus,
       onToast,
     }) : null);
@@ -2063,6 +2093,7 @@ function ContactsTab({ t, account, onOpenChat, onToast }) {
   if (!account) return h('div', { className: 'dpwa-empty' }, t('accounts.empty'));
 
   return h('div', { className: 'dpwa-panel' },
+    h(PanelOrnaments, { variant: 'panel' }),
     h('div', { className: 'dpwa-panel-head' },
       h('h2', { className: 'dpwa-panel-title' }, t('tab.contacts')),
       h('input', {
@@ -2190,6 +2221,7 @@ function MediaTab({ t, account, onOpenChat, onToast, onOpenMedia }) {
   };
 
   return h('div', { className: 'dpwa-panel' },
+    h(PanelOrnaments, { variant: 'panel' }),
     h('div', { className: 'dpwa-panel-head' },
       h('h2', { className: 'dpwa-panel-title' }, t('media.title')),
       h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: () => void load(false) }, t('common.refresh'))),
@@ -2227,6 +2259,7 @@ function AccountsTab({
   };
 
   return h('div', { className: 'dpwa-panel' },
+    h(PanelOrnaments, { variant: 'panel' }),
     h('div', { className: 'dpwa-panel-head' },
       h('h2', { className: 'dpwa-panel-title' }, t('accounts.title')),
       h('button', {
@@ -2330,6 +2363,7 @@ function SettingsTab({ t, onToast }) {
   const endpoint = `${origin}${info?.apiBase || '/api/personal-whatsapp/v1'}`;
 
   return h('div', { className: 'dpwa-panel' },
+    h(PanelOrnaments, { variant: 'panel' }),
     h('div', { className: 'dpwa-settings' },
       h('h2', { className: 'dpwa-panel-title' }, t('settings.title')),
       h('div', { className: 'dpwa-field' },
@@ -2527,7 +2561,8 @@ function WhatsappPageInner({ locale }) {
 
   const openChat = useCallback((chat) => {
     if (!activeAccount) return;
-    setOpenRequest({ botId: activeAccount.botId, chat, nonce: Date.now() });
+    const { statusReply = null, ...target } = chat || {};
+    setOpenRequest({ botId: activeAccount.botId, chat: target, statusReply, nonce: Date.now() });
     setTab('chats');
   }, [activeAccount]);
 
@@ -2594,6 +2629,7 @@ function WhatsappPageInner({ locale }) {
       }))),
   h('div', { className: 'dpwa-main' },
     h('header', { className: 'dpwa-topbar' },
+      h(PanelOrnaments, { variant: 'topbar' }),
       h('div', { className: 'dpwa-brand' },
         h('span', { className: 'dpwa-brand-mark', 'aria-hidden': true }, h(IconWhatsapp, { size: 20 })),
         h('div', { className: 'dpwa-brand-text' },

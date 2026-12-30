@@ -1191,6 +1191,53 @@ export class WhatsappManager {
     return { messages, ids: messages.map(message => message.id) };
   }
 
+  async replyStatus(botId, statusId, { text } = {}) {
+    if (typeof statusId !== 'string' || !MESSAGE_ID_PATTERN.test(statusId)) {
+      throw badRequest('statusId tidak valid', 'invalid-status');
+    }
+    if (typeof text !== 'string' || !text.trim()) {
+      throw badRequest('Teks balasan status tidak boleh kosong', 'empty-text');
+    }
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const row = this.#store.getStatusRow(botId, statusId);
+    if (!row) throw notFound('Status tidak ditemukan', 'unknown-status');
+    if (row.from_me === 1) throw badRequest('Tidak bisa membalas status sendiri', 'own-status');
+    const raw = parseRawMessage(row.raw);
+    if (!raw?.message) throw badRequest('Status tidak bisa dibalas', 'status-unavailable');
+    const sender = row.sender_id || raw?.key?.participant || raw?.key?.participantAlt || raw?.participant || '';
+    if (!sender) throw badRequest('Pengirim status tidak diketahui', 'status-sender-missing');
+    let chatJid = this.#store.canonicalChatJid(botId, sender);
+    if (chatJid.endsWith('@lid')) {
+      chatJid = this.#store.resolveMappedJid(botId, chatJid) || chatJid;
+    }
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('Pengirim status tidak valid', 'invalid-target');
+    const quoted = {
+      key: {
+        remoteJid: 'status@broadcast',
+        fromMe: false,
+        id: row.id,
+        participant: sender,
+      },
+      participant: sender,
+      message: raw.message,
+    };
+    const { rt, sock } = this.#requireConnected(botId);
+    const chunks = splitMessageText(text, 4000);
+    const messages = [];
+    for (const [index, chunk] of chunks.entries()) {
+      const options = index === 0 ? { quoted } : {};
+      const pending = sock.sendMessage(chatJid, { text: chunk }, options);
+      const result = await withTimeout(pending, SEND_TIMEOUT_MS, 'Pengiriman balasan status timeout');
+      const stored = await this.#storeSent(botId, rt, chatJid, result, {
+        type: 'text',
+        text: chunk,
+        ...(index === 0 ? { replyTo: row.id } : {}),
+      });
+      if (stored) messages.push(stored);
+    }
+    return { messages, ids: messages.map(message => message.id), chatJid };
+  }
+
   async sendMedia(botId, chatJid, {
     kind, buffer, mimetype = '', fileName = '', caption = '', replyTo = null, ptt = false,
   } = {}) {

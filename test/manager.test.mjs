@@ -512,6 +512,23 @@ test('manager handles reactions, statuses, chat flags and chat info', async () =
       assert.equal(readCall.keys[0].participant, senderJid);
       assert.equal(readCall.keys[0].fromMe, false);
 
+      // replyStatus sends a direct message quoting the status and stores it in the author chat
+      const statusReply = await manager.replyStatus(botId, 'ST1', { text: 'Balas status' });
+      const replyCall = socketState.calls.filter(call => call.type === 'send').at(-1);
+      assert.equal(replyCall.jid, senderJid);
+      assert.deepEqual(replyCall.content, { text: 'Balas status' });
+      assert.equal(replyCall.options.quoted.key.remoteJid, 'status@broadcast');
+      assert.equal(replyCall.options.quoted.key.id, 'ST1');
+      assert.equal(replyCall.options.quoted.key.fromMe, false);
+      assert.equal(replyCall.options.quoted.key.participant, senderJid);
+      assert.deepEqual(replyCall.options.quoted.message, { conversation: 'Status pagi' });
+      assert.equal(statusReply.messages.length, 1);
+      assert.equal(store.getMessage(botId, senderJid, statusReply.ids[0]).replyTo.id, 'ST1');
+      await assert.rejects(() => manager.replyStatus(botId, 'NO-STATUS', { text: 'x' }),
+        error => error.status === 404);
+      await assert.rejects(() => manager.replyStatus(botId, 'ST1', { text: '   ' }),
+        error => error.status === 400);
+
       // status media download is cached under media/<botId>/status
       store.recordStatus({
         botId, id: 'STIMG', senderId: senderJid, senderName: 'Budi', fromMe: false,

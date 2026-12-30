@@ -151,6 +151,7 @@ memakai Bearer token.
 | POST | `/accounts/:botId/statuses` | Kirim status: `{ "text": "..." }` atau `{ "kind": "image\|video\|audio\|document", "data": "<base64/dataURL>", "mimetype": "...", "caption": "...", "recipients": ["628...@s.whatsapp.net"] }` |
 | DELETE | `/accounts/:botId/statuses/:id` | Hapus status milik sendiri |
 | POST | `/accounts/:botId/statuses/:id/view` | Tandai status dilihat (read receipt best-effort) |
+| POST | `/accounts/:botId/statuses/:id/reply` | Balas status sebagai pesan langsung ke pengirim dengan quote status: `{ "text": "..." }` |
 | GET | `/accounts/:botId/statuses/:id/media` | Unduh media status on-demand (binary inline, `cache-control: no-store`) |
 
 Status masuk dari `status@broadcast` disimpan di tabel `statuses` dan tidak

@@ -317,6 +317,12 @@ export function createV1Handler({ service, settings, logger = console }) {
           jsonResponse(res, 200, await service.viewStatus(botId, seg[3]));
           return;
         }
+        if (seg.length === 5 && seg[4] === 'reply') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const payload = await readJson(req);
+          jsonResponse(res, 200, await service.replyStatus(botId, seg[3], payload));
+          return;
+        }
         if (seg.length === 5 && seg[4] === 'media') {
           if (method !== 'GET' && method !== 'HEAD') return methodNotAllowed(res, 'GET, HEAD');
           const file = await service.statusMediaFile(botId, seg[3]);
