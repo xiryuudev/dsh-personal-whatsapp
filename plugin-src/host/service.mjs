@@ -155,6 +155,7 @@ export function createService({ manager, store, settings, dataDir, version = '0.
     async messages(botId, chatJid, { limit, before, q = '' } = {}) {
       requireAccount(botId);
       requireChatJid(chatJid);
+      chatJid = store.canonicalChatJid(botId, chatJid);
       if (typeof q === 'string' && q.trim()) {
         return {
           messages: store.searchMessages(botId, chatJid, q, {

@@ -483,8 +483,8 @@ const CSS = String.raw`
 .dpwa-reaction-count { font-size: 10px; font-weight: 700; color: #e8f2ff; }
 
 /* ---------- message actions / edit ---------- */
-.dpwa-bubble-actions { display: flex; gap: 3px; margin-top: 3px; min-height: 18px; opacity: 0; transition: opacity 0.13s ease; }
-.dpwa-msg-row:hover .dpwa-bubble-actions, .dpwa-msg-row:focus-within .dpwa-bubble-actions { opacity: 1; }
+.dpwa-bubble-actions { display: flex; gap: 3px; margin-top: 3px; min-height: 18px; opacity: 0; pointer-events: none; transition: opacity 0.13s ease; }
+.dpwa-msg-row:hover .dpwa-bubble-actions, .dpwa-msg-row:focus-within .dpwa-bubble-actions { opacity: 1; pointer-events: auto; }
 .dpwa-act {
   background: transparent; border: 0; border-radius: 5px; padding: 2px 5px; cursor: pointer;
   font-size: 10px; color: #8fb0d6; white-space: nowrap;

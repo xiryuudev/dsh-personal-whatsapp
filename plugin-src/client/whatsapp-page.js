@@ -905,7 +905,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
       if (event.code === 'KeyE' && rightCtrlRef.current && rightShiftRef.current) {
         event.preventDefault();
         event.stopPropagation();
-        setEmojiMode({ mode: 'insert' });
+        setEmojiMode({ mode: 'insert', nonce: Date.now() });
       }
     };
     const onUp = (event) => {
@@ -1308,6 +1308,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
       if (replyTo?.id === message.id) setReplyTo(null);
       const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages?limit=50`);
       setMessages(result.messages || []);
+      setSearchResults(previous => previous.filter(entry => entry.id !== message.id));
       setHasMore(result.hasMore === true);
       void loadChats(true);
     } catch (cause) {
@@ -1336,6 +1337,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         method: 'POST', body: { text },
       });
       setMessages(previous => previous.map(entry => (entry.id === message.id ? result.message : entry)));
+      setSearchResults(previous => previous.map(entry => (entry.id === message.id ? result.message : entry)));
       setEditingId(null);
       setEditDraft('');
       onToast(t('chat.editSaved'));
@@ -1472,7 +1474,8 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
       const el = composerRef.current;
       const active = document.activeElement;
       if (!el || active === el) return;
-      if (active && active !== document.body && active.tagName !== 'TEXTAREA' && active.tagName !== 'INPUT') return;
+      if (active && active !== document.body
+        && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable)) return;
       el.focus();
     }, 60);
     return () => clearTimeout(timer);
@@ -1785,6 +1788,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
             h(EmojiPicker, {
               t,
               title: emojiMode.mode === 'reaction' ? t('chat.reactTitle') : t('emoji.title'),
+              focusKey: emojiMode.nonce,
               onPick: handleEmojiPick,
               onClose: () => setEmojiMode(null),
             })) : null,
@@ -1847,7 +1851,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
               }),
               h('button', {
                 type: 'button', className: 'dpwa-emoji-trigger', title: t('emoji.title'), 'aria-label': t('emoji.title'),
-                onClick: () => setEmojiMode(previous => (previous && previous.mode === 'insert' ? null : { mode: 'insert' })),
+                onClick: () => setEmojiMode(previous => (previous && previous.mode === 'insert' ? null : { mode: 'insert', nonce: Date.now() })),
               }, h(IconEmoji, { size: 19 }))),
             h('button', {
               type: 'button', className: 'dpwa-send', title: t('chat.send'), 'aria-label': t('chat.send'),
@@ -1894,12 +1898,16 @@ function StatusTab({ t, account, onToast, onOpenChat }) {
     event.target.value = '';
     if (!file) return;
     if (file.size > 32 * 1024 * 1024) { onToast(t('errors.dashboard', { message: '> 32 MB' })); return; }
+    const mime = String(file.type || 'application/octet-stream');
+    const kind = mime.startsWith('video/') ? 'video'
+      : mime.startsWith('image/') ? 'image'
+        : mime.startsWith('audio/') ? 'audio' : 'document';
     const reader = new FileReader();
     reader.onload = () => setPendingFile({
       name: file.name,
-      mime: file.type || 'application/octet-stream',
+      mime,
       size: file.size,
-      kind: String(file.type || '').startsWith('video/') ? 'video' : 'image',
+      kind,
       dataUrl: String(reader.result || ''),
     });
     reader.onerror = () => onToast(t('common.error'));
@@ -1939,16 +1947,13 @@ function StatusTab({ t, account, onToast, onOpenChat }) {
     if (!account) return;
     try {
       await api.request(`/accounts/${account.botId}/statuses/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-      const current = viewer;
       setViewer(null);
       await load(true);
-      if (current && groups[current]?.items?.length <= 1) {
-        onToast(t('status.deleted'));
-      }
+      onToast(t('status.deleted'));
     } catch (cause) {
       onToast(cause?.message || t('common.error'));
     }
-  }, [account?.botId, groups, viewer, load, onToast, t]);
+  }, [account?.botId, load, onToast, t]);
 
   if (!account) return h('div', { className: 'dpwa-empty' }, t('accounts.empty'));
 
@@ -1972,7 +1977,7 @@ function StatusTab({ t, account, onToast, onOpenChat }) {
           onChange: event => setStatusText(event.target.value),
         }),
         h('div', { className: 'dpwa-status-composer-actions' },
-          h('input', { type: 'file', ref: fileInputRef, style: { display: 'none' }, accept: 'image/*,video/*', onChange: pickFile }),
+          h('input', { type: 'file', ref: fileInputRef, style: { display: 'none' }, accept: 'image/*,video/*,audio/*,.pdf,.doc,.docx,.txt,.zip', onChange: pickFile }),
           h('button', { type: 'button', className: 'dpwa-btn is-small is-glass', onClick: () => fileInputRef.current?.click() }, h(IconCamera, { size: 14 }), ` ${pendingFile ? pendingFile.name : t('status.addMedia')}`),
           pendingFile ? h('button', { type: 'button', className: 'dpwa-btn is-small is-ghost', onClick: () => setPendingFile(null) }, t('common.cancel')) : null,
           h('button', {
@@ -1981,11 +1986,11 @@ function StatusTab({ t, account, onToast, onOpenChat }) {
             onClick: () => void publish(),
           }, posting ? t('common.loading') : t('status.publish')))),
       pendingFile ? h('div', { className: 'dpwa-status-preview' },
-        h('span', { className: 'dpwa-small dpwa-muted' }, `${pendingFile.kind === 'video' ? t('chat.label.video') : t('chat.label.image')} · ${pendingFile.name} · ${fmtBytes(pendingFile.size)}`)) : null,
+        h('span', { className: 'dpwa-small dpwa-muted' }, `${t(`chat.label.${pendingFile.kind === 'document' ? 'document' : pendingFile.kind}`)} · ${pendingFile.name} · ${fmtBytes(pendingFile.size)}`)) : null,
       ownGroup && ownGroup.items.length > 0 ? h('div', { className: 'dpwa-status-own-list' },
         ownGroup.items.map(item => h('div', { key: item.id, className: 'dpwa-status-own-item' },
           h('span', { className: 'dpwa-status-own-text' }, item.text || `[${item.type}]`),
-          h('span', { className: 'dpwa-small dpwa-muted' }, `${fmtListTime(item.timestamp)} · ${item.viewed ? t('status.viewed') : t('status.unseen')}`)))) : null),
+          h('span', { className: 'dpwa-small dpwa-muted' }, fmtListTime(item.timestamp))))) : null),
     loading && groups.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
     !loading && groups.length === 0 ? h('div', { className: 'dpwa-empty' }, t('status.empty')) : null,
     h('div', { className: 'dpwa-status-groups' },
@@ -1993,7 +1998,7 @@ function StatusTab({ t, account, onToast, onOpenChat }) {
         key: group.senderId || `own-${index}`,
         type: 'button',
         className: cx('dpwa-status-card-item', group.fromMe && 'is-own'),
-        onClick: () => setViewer(index),
+        onClick: () => setViewer({ groups, index }),
       },
       h('span', { className: 'dpwa-avatar-ring is-status' },
         h(Avatar, { name: group.senderName, jid: group.senderId, accountId: account.botId })),
@@ -2001,11 +2006,11 @@ function StatusTab({ t, account, onToast, onOpenChat }) {
         h('span', { className: 'dpwa-status-card-name' }, group.fromMe ? t('status.you') : (group.senderName || shortJid(group.senderId))),
         h('span', { className: 'dpwa-status-card-sub' }, `${group.items.length} ${t('status.items')} · ${fmtListTime(group.latestAt)}`)),
       h(IconChevron, { size: 16 })))),
-    viewer !== null && groups[viewer] ? h(StatusViewer, {
+    viewer ? h(StatusViewer, {
       t,
       accountId: account.botId,
-      groups,
-      startIndex: viewer,
+      groups: viewer.groups,
+      startIndex: viewer.index,
       onClose: () => setViewer(null),
       onViewed: markViewed,
       onReply: (target) => { setViewer(null); onOpenChat?.(target); },

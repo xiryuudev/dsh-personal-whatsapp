@@ -37,7 +37,7 @@ function rememberRecent(emoji) {
   }
 }
 
-export function EmojiPicker({ t, onPick, onClose, title }) {
+export function EmojiPicker({ t, onPick, onClose, title, focusKey }) {
   const [query, setQuery] = useState('');
   const [group, setGroup] = useState(CATEGORY_ORDER[0]);
   const [recent, setRecent] = useState(readRecent);
@@ -47,7 +47,7 @@ export function EmojiPicker({ t, onPick, onClose, title }) {
   useEffect(() => {
     const el = inputRef.current;
     if (el) el.focus();
-  }, []);
+  }, [focusKey]);
 
   useEffect(() => {
     const onKey = (event) => {
@@ -57,9 +57,8 @@ export function EmojiPicker({ t, onPick, onClose, title }) {
         onClose?.();
       }
     };
-    const el = inputRef.current;
-    el?.addEventListener('keydown', onKey);
-    return () => el?.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
 
   const normalized = query.trim().toLowerCase();

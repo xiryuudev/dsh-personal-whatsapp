@@ -323,7 +323,7 @@ export function createV1Handler({ service, settings, logger = console }) {
           res.writeHead(200, {
             'content-type': file.mimetype,
             'content-length': String(file.size),
-            'content-disposition': contentDisposition(file.name, true),
+            'content-disposition': contentDisposition(file.name, file.inline === true),
             'cache-control': 'private, no-store',
             'x-content-type-options': 'nosniff',
           });

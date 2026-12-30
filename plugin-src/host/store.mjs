@@ -425,6 +425,21 @@ export class Store {
     `).run(pn, lid, pn, botId, lid);
     this.#db.prepare('DELETE FROM messages WHERE bot_id = ? AND chat_jid = ?').run(botId, lid);
     this.#db.prepare('UPDATE messages SET sender_id = ? WHERE bot_id = ? AND sender_id = ?').run(pn, botId, lid);
+    this.#db.prepare(`
+      UPDATE OR IGNORE message_reactions SET chat_jid = ?,
+        sender_id = CASE WHEN sender_id = ? THEN ? ELSE sender_id END
+      WHERE bot_id = ? AND chat_jid = ?
+    `).run(pn, lid, pn, botId, lid);
+    this.#db.prepare('DELETE FROM message_reactions WHERE bot_id = ? AND chat_jid = ?').run(botId, lid);
+    this.#db.prepare(`
+      UPDATE message_reactions SET sender_id = ? WHERE bot_id = ? AND sender_id = ?
+    `).run(pn, botId, lid);
+    if (source) {
+      this.#db.prepare(`
+        UPDATE chats SET pinned = MAX(pinned, ?), archived = MAX(archived, ?), updated_at = ?
+        WHERE bot_id = ? AND jid = ?
+      `).run(Number(source.pinned) || 0, Number(source.archived) || 0, now, botId, pn);
+    }
     const mergedExtra = (Number(target?.unread_extra) || 0) + (Number(source?.unread_extra) || 0);
     if (source) this.#db.prepare('DELETE FROM chats WHERE bot_id = ? AND jid = ?').run(botId, lid);
     this.recomputeChat(botId, pn);
@@ -885,7 +900,9 @@ export class Store {
         senderId: entry.sender_id,
         name: nameFor(row.bot_id, entry.sender_id),
         emoji: entry.emoji,
-        fromMe: Boolean(accountJidFor(row.bot_id) && entry.sender_id === accountJidFor(row.bot_id)),
+        fromMe: Boolean(accountJidFor(row.bot_id)
+          && (entry.sender_id === accountJidFor(row.bot_id)
+            || this.resolveMappedJid(row.bot_id, accountJidFor(row.bot_id)) === entry.sender_id)),
       }));
       next = { ...next, reactions };
       return next;
@@ -1098,13 +1115,38 @@ export class Store {
     if (!term) return [];
     const like = `%${term.replace(/[%_]/g, ch => `\\${ch}`)}%`;
     const capped = Math.min(Math.max(Number(limit) || 100, 1), 200);
+    const aliasIds = new Set();
+    for (const row of this.#db.prepare(`
+      SELECT jid FROM contacts WHERE bot_id = ?
+        AND (name LIKE ? ESCAPE '\\' OR notify_name LIKE ? ESCAPE '\\')
+    `).all(botId, like, like)) {
+      const clean = typeof row.jid === 'string' ? row.jid.replace(/:\d+(?=@)/, '') : '';
+      if (!clean) continue;
+      aliasIds.add(clean);
+      const mapped = this.resolveMappedJid(botId, clean);
+      if (mapped) aliasIds.add(mapped);
+    }
+    const senderClause = aliasIds.size > 0
+      ? ` OR sender_id IN (${[...aliasIds].map(() => '?').join(',')})`
+      : '';
     const rows = this.#enrichRows(this.#db.prepare(`
       SELECT * FROM messages
       WHERE bot_id = ? AND chat_jid = ? AND deleted = 0
-        AND (text LIKE ? ESCAPE '\\' OR sender_name LIKE ? ESCAPE '\\')
+        AND (text LIKE ? ESCAPE '\\' OR sender_name LIKE ? ESCAPE '\\'${senderClause})
       ORDER BY timestamp DESC, received_at DESC LIMIT ?
-    `).all(botId, chatJid, like, like, capped));
+    `).all(botId, chatJid, like, like, ...[...aliasIds], capped));
     return rows.map(messageFromRow);
+  }
+
+  pruneStatuses(maxAgeMs = 48 * 3600 * 1000) {
+    const cutoff = Date.now() - Math.max(3600 * 1000, Number(maxAgeMs) || 0);
+    const rows = this.#db.prepare(`
+      SELECT bot_id, id, media_path FROM statuses WHERE timestamp < ? OR (deleted = 1 AND received_at < ?)
+    `).all(cutoff, Date.now() - 24 * 3600 * 1000);
+    if (rows.length === 0) return [];
+    const stmt = this.#db.prepare('DELETE FROM statuses WHERE bot_id = ? AND id = ?');
+    for (const row of rows) stmt.run(row.bot_id, row.id);
+    return rows.map(row => row.media_path).filter(Boolean);
   }
 
   // ---- statuses ----

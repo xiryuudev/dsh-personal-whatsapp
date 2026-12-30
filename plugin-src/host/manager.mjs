@@ -619,6 +619,12 @@ export class WhatsappManager {
     }
     this.#store.backfillChatNames(botId);
     this.#processStoredSecretEdits(botId, rt);
+    try {
+      for (const mediaPath of this.#store.pruneStatuses()) {
+        const absolute = resolve(this.#dataDir, mediaPath);
+        if (isInsideDir(this.#mediaRoot, absolute)) rmSync(absolute, { force: true });
+      }
+    } catch { /* best effort */ }
     const sock = session.socket;
     if (typeof sock?.groupFetchAllParticipating === 'function') {
       void Promise.resolve(sock.groupFetchAllParticipating()).then((all) => {
@@ -837,6 +843,10 @@ export class WhatsappManager {
     for (const update of Array.isArray(updates) ? updates : []) {
       const key = update?.key;
       const message = update?.update?.message;
+      if (key?.id && key?.remoteJid === 'status@broadcast'
+        && update?.update?.messageStubType === proto.WebMessageInfo.StubType.REVOKE) {
+        this.#store.deleteStatus(botId, key.id);
+      }
       if (key?.id && key?.remoteJid && update?.update?.status === 4) {
         const chatJid = this.#store.canonicalChatJid(botId, key.remoteJid);
         this.#store.markMessagesReadByIds(botId, chatJid, [key.id]);
@@ -1438,8 +1448,8 @@ export class WhatsappManager {
     } else {
       statusJidList = this.#store.listStatusRecipients(botId);
     }
-    if (accountJid && !statusJidList.includes(accountJid)) statusJidList.push(accountJid);
     if (statusJidList.length === 0) throw badRequest('Tidak ada penerima status', 'no-status-recipients');
+    if (accountJid && !statusJidList.includes(accountJid)) statusJidList.push(accountJid);
     const captionText = typeof caption === 'string' ? caption : '';
     let content;
     let options;
@@ -1568,6 +1578,9 @@ export class WhatsappManager {
     if (!MEDIA_TYPES.has(row.type)) throw badRequest('Status ini bukan media', 'not-media');
     const mimetype = row.media_mimetype || 'application/octet-stream';
     const downloadName = safeFileName(row.media_name, `${row.type}${extensionForMime(mimetype)}`);
+    const safeInline = ['image', 'video', 'audio', 'sticker'].includes(row.type)
+      && !/svg/i.test(mimetype)
+      && /^(image\/(jpeg|png|webp|gif)|video\/|audio\/)/i.test(mimetype);
     if (row.media_path) {
       const absolute = resolve(this.#dataDir, row.media_path);
       if (isInsideDir(this.#mediaRoot, absolute) && existsSync(absolute) && statSync(absolute).size >= 0) {
@@ -1576,7 +1589,7 @@ export class WhatsappManager {
           mimetype,
           name: downloadName,
           size: statSync(absolute).size,
-          inline: true,
+          inline: safeInline,
         };
       }
     }
@@ -1635,7 +1648,7 @@ export class WhatsappManager {
       mimetype,
       name: downloadName,
       size: buffer.length,
-      inline: true,
+      inline: safeInline,
     };
   }
 
@@ -1986,11 +1999,13 @@ export class WhatsappManager {
           // best effort
         }
       }
+      const pn = canonical.endsWith('@lid') ? this.#store.resolveMappedJid(botId, canonical) : canonical;
+      const number = pn && pn.endsWith('@s.whatsapp.net') ? pn.split('@')[0] : null;
       return {
         jid: canonical,
         kind,
         name,
-        number: canonical.split('@')[0],
+        number,
         about,
         description: '',
         participants: [],
