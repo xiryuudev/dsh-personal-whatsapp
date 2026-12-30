@@ -39,14 +39,30 @@ function useT(locale) {
 
 function pad2(value) { return String(value).padStart(2, '0'); }
 function fmtTime(ms) { const d = new Date(ms); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; }
-function fmtListTime(ms) {
-  if (!ms) return '';
+function dayNumber(ms) {
   const d = new Date(ms);
-  const now = new Date();
-  if (d.toDateString() === now.toDateString()) return fmtTime(ms);
+  return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000);
+}
+function daysAgo(ms) {
+  return dayNumber(Date.now()) - dayNumber(ms);
+}
+function weekdayName(ms, t) {
+  return t(`day.${new Date(ms).getDay()}`);
+}
+function fmtListTime(ms, t) {
+  if (!ms) return '';
+  const diff = daysAgo(ms);
+  if (diff === 0) return fmtTime(ms);
+  if (diff === 1) return t ? t('day.yesterday') : 'Yesterday';
+  if (diff > 1 && diff <= 7) return t ? weekdayName(ms, t) : new Date(ms).toLocaleDateString('en-US', { weekday: 'long' });
+  const d = new Date(ms);
   return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}`;
 }
-function fmtDay(ms) {
+function fmtDay(ms, t) {
+  const diff = daysAgo(ms);
+  if (diff === 0) return t ? t('day.today') : 'Today';
+  if (diff === 1) return t ? t('day.yesterday') : 'Yesterday';
+  if (diff > 1 && diff <= 7) return t ? weekdayName(ms, t) : new Date(ms).toLocaleDateString('en-US', { weekday: 'long' });
   const d = new Date(ms);
   return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()}`;
 }
@@ -535,7 +551,7 @@ function StatusViewer({ t, accountId, groups, startIndex, onClose, onViewed, onR
       h(Avatar, { name: group.senderName, jid: group.senderId, accountId: accountId, className: 'is-sm' }),
       h('div', { className: 'dpwa-status-who' },
         h('strong', null, group.fromMe ? t('status.you') : (group.senderName || shortJid(group.senderId))),
-        h('span', null, fmtListTime(item.timestamp))),
+        h('span', null, fmtListTime(item.timestamp, t))),
       h('button', { type: 'button', className: 'dpwa-status-close', 'aria-label': t('common.close'), onClick: onClose }, h(IconClose, { size: 18 }))),
     h('div', { className: 'dpwa-status-body' },
       isMedia
@@ -679,8 +695,8 @@ function MessageItem({
         : (message.text ? h('div', { className: 'dpwa-bubble-text' }, renderMentions(message.text, message.mentions)) : null),
       (!editing && !hasMedia && !message.text) ? h('div', { className: 'dpwa-bubble-text dpwa-muted' }, `[${message.type}]`) : null,
       h('div', { className: 'dpwa-bubble-meta' },
-        edited ? h('span', { className: 'dpwa-edited-mark', title: message.editedAt ? fmtListTime(message.editedAt) : '' },
-          `${t('chat.edited')}${message.editedAt ? ` ${fmtListTime(message.editedAt)}` : ''}`) : null,
+        edited ? h('span', { className: 'dpwa-edited-mark', title: message.editedAt ? fmtListTime(message.editedAt, t) : '' },
+          `${t('chat.edited')}${message.editedAt ? ` ${fmtListTime(message.editedAt, t)}` : ''}`) : null,
         h('span', null, fmtTime(message.timestamp)),
         message.fromMe ? h('span', { className: 'dpwa-tick' + (message.isRead ? ' is-read' : '') }, message.isRead ? '✓✓' : '✓') : null)),
     reactionGroups.length > 0 ? h('div', { className: 'dpwa-reactions' },
@@ -701,10 +717,10 @@ function MessageItem({
     !historyLoading && (!history || history.length === 0)
       ? h('div', { className: 'dpwa-small dpwa-muted' }, t('chat.noEditHistory')) : null,
     (history || []).map(entry => h('div', { key: entry.version, className: 'dpwa-edit-version' },
-      h('div', { className: 'dpwa-edit-version-meta' }, `${t('chat.beforeEdit')} #${entry.version} · ${fmtListTime(entry.editedAt)}`),
+      h('div', { className: 'dpwa-edit-version-meta' }, `${t('chat.beforeEdit')} #${entry.version} · ${fmtListTime(entry.editedAt, t)}`),
       h('div', { className: 'dpwa-edit-version-text' }, entry.text || `[${entry.type}]`))),
     message.editedAt ? h('div', { className: 'dpwa-edit-version-meta dpwa-edit-current' },
-      `${t('chat.currentVersion')} · ${fmtListTime(message.editedAt)}`) : null) : null);
+      `${t('chat.currentVersion')} · ${fmtListTime(message.editedAt, t)}`) : null) : null);
 }
 
 function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOpenMedia }) {
@@ -1504,7 +1520,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     let lastDay = '';
     let dividerShown = false;
     for (const [index, message] of visibleMessages.entries()) {
-      const day = fmtDay(message.timestamp);
+      const day = fmtDay(message.timestamp, t);
       if (day !== lastDay) {
         nodes.push(h(OrnamentDivider, { key: `day-${day}-${message.id}`, label: day, className: 'is-date' }));
         lastDay = day;
@@ -2006,7 +2022,7 @@ function StatusTab({ t, account, onToast, onOpenChat }) {
       ownGroup && ownGroup.items.length > 0 ? h('div', { className: 'dpwa-status-own-list' },
         ownGroup.items.map(item => h('div', { key: item.id, className: 'dpwa-status-own-item' },
           h('span', { className: 'dpwa-status-own-text' }, item.text || `[${item.type}]`),
-          h('span', { className: 'dpwa-small dpwa-muted' }, fmtListTime(item.timestamp))))) : null),
+          h('span', { className: 'dpwa-small dpwa-muted' }, fmtListTime(item.timestamp, t))))) : null),
     loading && groups.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
     !loading && groups.length === 0 ? h('div', { className: 'dpwa-empty' }, t('status.empty')) : null,
     h('div', { className: 'dpwa-status-groups' },
@@ -2020,7 +2036,7 @@ function StatusTab({ t, account, onToast, onOpenChat }) {
         h(Avatar, { name: group.senderName, jid: group.senderId, accountId: account.botId })),
       h('span', { className: 'dpwa-status-card-main' },
         h('span', { className: 'dpwa-status-card-name' }, group.fromMe ? t('status.you') : (group.senderName || shortJid(group.senderId))),
-        h('span', { className: 'dpwa-status-card-sub' }, `${group.items.length} ${t('status.items')} · ${fmtListTime(group.latestAt)}`)),
+        h('span', { className: 'dpwa-status-card-sub' }, `${group.items.length} ${t('status.items')} · ${fmtListTime(group.latestAt, t)}`)),
       h(IconChevron, { size: 16 })))),
     viewer ? h(StatusViewer, {
       t,
@@ -2164,7 +2180,7 @@ function MediaCard({ t, accountId, item, onOpenChat, onToast, onOpenMedia }) {
     h('div', { className: 'dpwa-media-card-body' },
       h('div', { className: 'dpwa-media-card-title' }, item.text || media.name || label),
       h('div', { className: 'dpwa-media-card-sub' },
-        `${t('media.from', { chat: item.chatName || shortJid(item.chatJid) })} · ${fmtListTime(item.timestamp)}${media.size ? ` · ${fmtBytes(media.size)}` : ''}`),
+        `${t('media.from', { chat: item.chatName || shortJid(item.chatJid) })} · ${fmtListTime(item.timestamp, t)}${media.size ? ` · ${fmtBytes(media.size)}` : ''}`),
       h('div', { className: 'dpwa-media-card-actions' },
         !unavailable && item.type === 'document' ? h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: openViewer }, t('common.open')) : null,
         !unavailable ? h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: download }, t('common.download')) : null,
