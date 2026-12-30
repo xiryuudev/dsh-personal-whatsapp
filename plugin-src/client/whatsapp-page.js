@@ -3,6 +3,7 @@ import * as React from 'react';
 import bgApp from './assets/bg-app.webp';
 import bgThread from './assets/bg-thread.webp';
 import { api } from './api.js';
+import { NS } from './locale.js';
 import { EmojiPicker, QUICK_REACTIONS } from './emoji-picker.js';
 import {
   IconArchive, IconAttach, IconBack, IconCamera, IconChat, IconChevron, IconCheck, IconClose,
@@ -1466,9 +1467,15 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const connected = account?.connected === true;
 
   useEffect(() => {
-    if (!connected || sending || quickOpen || emojiMode || mentionState) return;
-    const el = composerRef.current;
-    if (el && document.activeElement !== el) el.focus();
+    if (!connected || sending || quickOpen || emojiMode || mentionState) return undefined;
+    const timer = setTimeout(() => {
+      const el = composerRef.current;
+      const active = document.activeElement;
+      if (!el || active === el) return;
+      if (active && active !== document.body && active.tagName !== 'TEXTAREA' && active.tagName !== 'INPUT') return;
+      el.focus();
+    }, 60);
+    return () => clearTimeout(timer);
   }, [selected?.nonce, sending, connected, quickOpen, emojiMode, mentionState]);
 
   if (!account) {
@@ -2356,7 +2363,22 @@ const RAIL_ICONS = {
   settings: IconSettings,
 };
 
-export function WhatsappPage({ locale }) {
+class DpwaErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { error: null }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error) { console.error('[dpwa] render crash', error); }
+  render() {
+    if (this.state.error) {
+      const error = this.state.error;
+      return h('div', { className: 'dpwa-page', style: { padding: 20, color: '#ffd0d8', overflow: 'auto', display: 'block' } },
+        h('h2', null, 'WhatsApp UI error'),
+        h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 12 } }, String(error?.stack || error?.message || error)));
+    }
+    return this.props.children;
+  }
+}
+
+function WhatsappPageInner({ locale }) {
   const t = useT(locale);
   const [accountsData, setAccountsData] = useState({ accounts: [], totals: { configured: 0, connected: 0 }, provisioning: null });
   const [loaded, setLoaded] = useState(false);
@@ -2598,4 +2620,8 @@ export function WhatsappPage({ locale }) {
     t, media: viewer, onClose: () => setViewer(null), onToast: showToast,
   }) : null,
   toast ? h('div', { className: 'dpwa-toast', role: 'status' }, h(IconSparkle, { size: 13 }), h('span', null, toast.message)) : null);
+}
+
+export function WhatsappPage(props) {
+  return h(DpwaErrorBoundary, null, h(WhatsappPageInner, props));
 }
