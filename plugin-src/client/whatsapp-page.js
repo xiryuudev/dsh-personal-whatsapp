@@ -444,6 +444,12 @@ function MessageItem({
   return h('div', {
     className: cx('dpwa-msg-row', message.fromMe && 'is-me'),
     'data-message-id': message.id,
+    onDoubleClick: (event) => {
+      if (editing) return;
+      if (event.target.closest('button, a, input, textarea, select, .dpwa-bubble-quote, .dpwa-media-box')) return;
+      event.preventDefault();
+      onReply(message);
+    },
   },
     (!message.fromMe && isGroup) ? h('div', { className: 'dpwa-msg-sender' },
       message.senderName || (message.senderId && message.senderId !== message.chatJid ? shortJid(message.senderId) : t('chat.unknownSender'))) : null,
