@@ -902,6 +902,16 @@ export class WhatsappManager {
   #recordIncomingStatus(botId, rt, raw, accountJid = '') {
     const status = normalizeStatus(raw, { botId, accountJid });
     if (!status) return;
+    const key = raw?.key ?? {};
+    const senderCandidates = [key.participant, key.participantAlt, raw?.participant, raw?.participantPn]
+      .filter(value => typeof value === 'string' && value);
+    const isOwn = status.fromMe || (accountJid && senderCandidates.some(candidate =>
+      candidate === accountJid || this.#store.resolveMappedJid(botId, candidate) === accountJid));
+    if (isOwn) {
+      status.fromMe = true;
+      status.senderId = accountJid || status.senderId;
+      status.senderName = '';
+    }
     this.#store.recordStatus(status);
     if (!status.fromMe && status.senderId && status.senderName) {
       this.#store.upsertContact(botId, status.senderId, { notifyName: status.senderName });

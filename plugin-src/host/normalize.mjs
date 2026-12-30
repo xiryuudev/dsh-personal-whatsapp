@@ -293,7 +293,9 @@ export function normalizeStatus(raw, {
   const content = unwrapContent(messageContentOf(raw));
   if (!content) return null;
   const type = typeForContent(content);
-  if (!type) return null;
+  // Status revoke/edit echoes and reactions are not statuses of their own.
+  if (!type || type === 'other'
+    || content.protocolMessage || content.reactionMessage || content.encReactionMessage) return null;
   const fromMe = key.fromMe === true;
   const participant = key.participant ?? key.participantAlt ?? raw?.participant ?? raw?.participantPn ?? null;
   const senderId = fromMe ? (accountJid || '') : (participant ?? '');

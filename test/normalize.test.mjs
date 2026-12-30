@@ -199,3 +199,24 @@ test('normalizeStatus maps status broadcast fields and ignores normal messages',
     messageTimestamp: nowSec,
   }, { botId: 'b', accountJid: '628000@s.whatsapp.net' }), null);
 });
+
+
+test('normalizeStatus ignores protocol revoke echoes and reads real statuses', () => {
+  const baseKey = { remoteJid: 'status@broadcast', fromMe: true, id: 'S1' };
+  const revoke = normalizeStatus({
+    key: baseKey,
+    message: { protocolMessage: { key: { remoteJid: 'status@broadcast', fromMe: true, id: 'S0' }, type: 'REVOKE' }, messageContextInfo: {} },
+    messageTimestamp: 1000,
+  }, { botId: 'b', accountJid: 'a@s.whatsapp.net' });
+  assert.equal(revoke, null);
+  const real = normalizeStatus({
+    key: { remoteJid: 'status@broadcast', fromMe: false, id: 'S2', participant: '1@lid' },
+    message: { extendedTextMessage: { text: 'halo' } },
+    messageTimestamp: 2000,
+    pushName: 'Bob',
+  }, { botId: 'b', accountJid: 'a@s.whatsapp.net' });
+  assert.equal(real.type, 'text');
+  assert.equal(real.text, 'halo');
+  assert.equal(real.senderId, '1@lid');
+  assert.equal(real.senderName, 'Bob');
+});

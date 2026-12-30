@@ -541,7 +541,15 @@ test('manager handles reactions, statuses, chat flags and chat info', async () =
       assert.equal(deleteCall.content.delete.remoteJid, 'status@broadcast');
       assert.equal(deleteCall.content.delete.fromMe, true);
       assert.equal(deleteCall.content.delete.id, sentStatus.id);
-      assert.equal(store.getStatusRow(botId, sentStatus.id), undefined);
+      assert.equal(store.getStatus(botId, sentStatus.id), null);
+      assert.equal(store.getStatusRow(botId, sentStatus.id, { includeDeleted: true }).deleted, 1);
+      // A delayed own-status echo must not resurrect the deleted status.
+      socketState.opts.onMessage({
+        key: { remoteJid: 'status@broadcast', fromMe: false, id: sentStatus.id, participant: '1@lid' },
+        message: { extendedTextMessage: { text: 'echo' } },
+        messageTimestamp: nowSec,
+      });
+      assert.equal(store.getStatus(botId, sentStatus.id), null);
       await assert.rejects(() => manager.deleteStatus(botId, 'ST1'),
         error => error.status === 400 && error.code === 'not-own-status');
 

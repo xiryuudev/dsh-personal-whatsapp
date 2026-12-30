@@ -139,6 +139,7 @@ CREATE TABLE IF NOT EXISTS statuses (
   media_error TEXT,
   raw TEXT,
   viewed INTEGER NOT NULL DEFAULT 0,
+  deleted INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (bot_id, id)
 );
 CREATE TABLE IF NOT EXISTS kv (
@@ -315,6 +316,8 @@ export class Store {
     if (!columns.has('edit_count')) this.#db.exec('ALTER TABLE messages ADD COLUMN edit_count INTEGER NOT NULL DEFAULT 0');
     if (!columns.has('mentions')) this.#db.exec('ALTER TABLE messages ADD COLUMN mentions TEXT');
     const chatColumns = new Set(this.#db.prepare('PRAGMA table_info(chats)').all().map(row => row.name));
+    const statusColumns = new Set(this.#db.prepare('PRAGMA table_info(statuses)').all().map(row => row.name));
+    if (!statusColumns.has('deleted')) this.#db.exec('ALTER TABLE statuses ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0');
     if (!chatColumns.has('unread_extra')) {
       this.#db.exec('ALTER TABLE chats ADD COLUMN unread_extra INTEGER NOT NULL DEFAULT 0');
       // Existing unread_count values drifted from message flags; rebuild once.
@@ -1124,8 +1127,10 @@ export class Store {
     return Number(result.changes) > 0;
   }
 
-  getStatusRow(botId, id) {
-    return this.#db.prepare('SELECT * FROM statuses WHERE bot_id = ? AND id = ?').get(botId, id);
+  getStatusRow(botId, id, { includeDeleted = false } = {}) {
+    const row = this.#db.prepare('SELECT * FROM statuses WHERE bot_id = ? AND id = ?').get(botId, id);
+    if (row && !includeDeleted && row.deleted === 1) return null;
+    return row;
   }
 
   #enrichStatuses(rows) {
@@ -1164,14 +1169,14 @@ export class Store {
   listStatuses(botId, { sinceMs = Date.now() - 24 * 3600 * 1000 } = {}) {
     const since = Number.isFinite(Number(sinceMs)) ? Number(sinceMs) : 0;
     const rows = this.#db.prepare(`
-      SELECT * FROM statuses WHERE bot_id = ? AND timestamp >= ?
+      SELECT * FROM statuses WHERE bot_id = ? AND timestamp >= ? AND deleted = 0
       ORDER BY timestamp ASC, received_at ASC
     `).all(botId, since);
     return this.#enrichStatuses(rows);
   }
 
   markStatusViewed(botId, id) {
-    this.#db.prepare('UPDATE statuses SET viewed = 1 WHERE bot_id = ? AND id = ?').run(botId, id);
+    this.#db.prepare('UPDATE statuses SET viewed = 1 WHERE bot_id = ? AND id = ? AND deleted = 0').run(botId, id);
     return this.getStatus(botId, id);
   }
 
@@ -1184,7 +1189,8 @@ export class Store {
   }
 
   deleteStatus(botId, id) {
-    const result = this.#db.prepare('DELETE FROM statuses WHERE bot_id = ? AND id = ?').run(botId, id);
+    // Soft delete keeps the row so our own status echo cannot resurrect it.
+    const result = this.#db.prepare('UPDATE statuses SET deleted = 1 WHERE bot_id = ? AND id = ? AND deleted = 0').run(botId, id);
     return Number(result.changes) > 0;
   }
 
