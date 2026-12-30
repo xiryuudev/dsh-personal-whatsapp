@@ -262,6 +262,16 @@ const CSS = String.raw`
   box-shadow: 0 4px 14px rgb(0 0 0 / 16%);
 }
 .dpwa-scroll-bottom:hover { background: var(--dsw-alias-interactive-bg-hover, #f2f3f5); color: var(--dsw-alias-label-primary, #1f2329); }
+.dpwa-quick-backdrop { position: fixed; inset: 0; z-index: 2100; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; background: rgb(0 0 0 / 35%); }
+.dpwa-quick { width: min(560px, 92vw); max-height: 70vh; display: flex; flex-direction: column; overflow: hidden; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2, #e5e7eb); background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #1f2329); box-shadow: 0 12px 40px rgb(0 0 0 / 30%); }
+.dpwa-quick-input { border: 0; border-bottom: 1px solid var(--dsw-alias-border-l2, #e5e7eb); padding: 12px 14px; font: inherit; font-size: 14px; background: transparent; color: inherit; outline: none; }
+.dpwa-quick-list { overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; min-height: 0; }
+.dpwa-quick-item { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+.dpwa-quick-item.is-active, .dpwa-quick-item:hover { background: var(--dsw-alias-interactive-bg-hover, #f2f3f5); }
+.dpwa-quick-name { max-width: 100%; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dpwa-quick-sub { max-width: 100%; font-size: 11px; color: var(--dsw-alias-label-tertiary, #8f959e); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dpwa-quick-empty { padding: 18px; text-align: center; font-size: 12px; color: var(--dsw-alias-label-tertiary, #8f959e); }
+.dpwa-quick-hint { padding: 7px 12px; border-top: 1px solid var(--dsw-alias-border-l2, #e5e7eb); font-size: 11px; color: var(--dsw-alias-label-tertiary, #8f959e); }
 
 @media (max-width: 860px) {
   .dpwa-chats { grid-template-columns: 1fr; }

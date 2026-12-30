@@ -527,8 +527,13 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const [unreadDividerId, setUnreadDividerId] = useState(null);
   const [unreadCountAtOpen, setUnreadCountAtOpen] = useState(0);
   const [showScrollDown, setShowScrollDown] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickQuery, setQuickQuery] = useState('');
+  const [quickChats, setQuickChats] = useState([]);
+  const [quickIndex, setQuickIndex] = useState(0);
   const listRef = useRef(null);
   const fileInputRef = useRef(null);
+  const composerRef = useRef(null);
   const nearBottomRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const initialScrollRef = useRef(false);
@@ -601,6 +606,53 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     setEditDraft('');
     setHistoryOpenId(null);
   }, []);
+
+  const openQuickSwitch = useCallback(async () => {
+    if (!account) return;
+    setQuickOpen(true);
+    setQuickQuery('');
+    setQuickIndex(0);
+    try {
+      const result = await api.request(`/accounts/${account.botId}/chats?q=&limit=200`);
+      setQuickChats(result.chats || []);
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    }
+  }, [account?.botId, onToast, t]);
+
+  const quickFiltered = useMemo(() => {
+    const q = quickQuery.trim().toLowerCase();
+    if (!q) return quickChats;
+    return quickChats.filter(chat => [chat.name, chat.jid]
+      .some(value => String(value ?? '').toLowerCase().includes(q)));
+  }, [quickChats, quickQuery]);
+
+  const chooseQuick = useCallback((chat) => {
+    setQuickOpen(false);
+    void openChat(chat);
+  }, [openChat]);
+
+  useEffect(() => {
+    const onKey = (event) => {
+      if (!event.altKey) return;
+      if (event.code !== 'KeyK' && String(event.key).toLowerCase() !== 'k') return;
+      event.preventDefault();
+      event.stopPropagation();
+      void openQuickSwitch();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [openQuickSwitch]);
+
+  useEffect(() => {
+    if (!quickOpen) return;
+    setQuickIndex(index => Math.min(index, Math.max(0, quickFiltered.length - 1)));
+  }, [quickOpen, quickFiltered.length]);
+
+  useEffect(() => {
+    if (!quickOpen) return;
+    document.querySelector(`.dpwa-quick-item[data-index="${quickIndex}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [quickOpen, quickIndex]);
 
   const submitNewChat = useCallback(async () => {
     const jid = normalizeChatTarget(newChatValue);
@@ -962,6 +1014,12 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const isGroup = selected?.kind === 'group';
   const connected = account.connected === true;
 
+  useEffect(() => {
+    if (!connected || sending || quickOpen) return;
+    const el = composerRef.current;
+    if (el && document.activeElement !== el) el.focus();
+  }, [selected?.nonce, sending, connected, quickOpen]);
+
   const renderMessages = () => {
     const nodes = [];
     let lastDay = '';
@@ -1007,6 +1065,50 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     }
     return nodes;
   };
+
+  const quickOverlay = quickOpen ? h('div', {
+    className: 'dpwa-quick-backdrop',
+    onMouseDown: (event) => { if (event.target === event.currentTarget) setQuickOpen(false); },
+  },
+    h('div', { className: 'dpwa-quick', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('chat.quickSwitch') },
+      h('input', {
+        className: 'dpwa-quick-input',
+        autoFocus: true,
+        value: quickQuery,
+        placeholder: t('chat.quickSwitchPlaceholder'),
+        'aria-label': t('chat.quickSwitchPlaceholder'),
+        onChange: (event) => { setQuickQuery(event.target.value); setQuickIndex(0); },
+        onKeyDown: (event) => {
+          if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            setQuickIndex(index => Math.min(index + 1, Math.max(0, quickFiltered.length - 1)));
+          } else if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            setQuickIndex(index => Math.max(index - 1, 0));
+          } else if (event.key === 'Enter') {
+            event.preventDefault();
+            const chat = quickFiltered[quickIndex];
+            if (chat) chooseQuick(chat);
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            setQuickOpen(false);
+          }
+        },
+      }),
+      h('div', { className: 'dpwa-quick-list' },
+        quickFiltered.length === 0
+          ? h('div', { className: 'dpwa-quick-empty' }, t('chat.quickSwitchEmpty'))
+          : quickFiltered.map((chat, index) => h('button', {
+            key: chat.jid,
+            type: 'button',
+            className: cx('dpwa-quick-item', index === quickIndex && 'is-active'),
+            'data-index': index,
+            onMouseEnter: () => setQuickIndex(index),
+            onClick: () => chooseQuick(chat),
+          },
+          h('span', { className: 'dpwa-quick-name' }, chat.name || chat.jid),
+          h('span', { className: 'dpwa-quick-sub' }, `${chat.kind === 'group' ? `${t('contacts.group')} · ` : ''}${chat.jid}`)))),
+      h('div', { className: 'dpwa-quick-hint' }, t('chat.quickSwitchHint')))) : null;
 
   return h('div', { className: 'dpwa-chats' },
     h('aside', { className: cx('dpwa-chatlist', selected && 'has-selection') },
@@ -1131,6 +1233,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
             }, h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, 'aria-hidden': true },
               h('path', { d: 'M21 11.5 12.5 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8' }))),
             h('textarea', {
+              ref: composerRef,
               rows: 1,
               value: draft,
               placeholder: connected ? t('chat.placeholder') : t(`status.${account.state}`),
@@ -1151,7 +1254,8 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
             h('button', {
               type: 'button', className: 'dpwa-btn is-primary dpwa-send', disabled: !connected || sending || (!draft.trim() && !pendingFile),
               onClick: () => void send(),
-            }, sending ? t('common.loading') : t('chat.send')))))));
+            }, sending ? t('common.loading') : t('chat.send')))))),
+    quickOverlay);
 }
 
 function ContactsTab({ t, account, onOpenChat, onToast }) {
