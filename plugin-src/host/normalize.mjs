@@ -283,6 +283,54 @@ export function normalizeMessage(raw, {
   };
 }
 
+export function normalizeStatus(raw, {
+  botId,
+  accountJid = '',
+  fallbackTimestamp = Date.now(),
+} = {}) {
+  const key = raw?.key;
+  if (!key || key.remoteJid !== 'status@broadcast' || typeof key.id !== 'string') return null;
+  const content = unwrapContent(messageContentOf(raw));
+  if (!content) return null;
+  const type = typeForContent(content);
+  if (!type) return null;
+  const fromMe = key.fromMe === true;
+  const participant = key.participant ?? key.participantAlt ?? raw?.participant ?? raw?.participantPn ?? null;
+  const senderId = fromMe ? (accountJid || '') : (participant ?? '');
+  const media = mediaInfoFromContent(content);
+  let text = textOfContent(content);
+  if (type === 'location' || type === 'contact') text = textForSpecial(content, type);
+  const timestamp = messageTimestampMs(raw?.messageTimestamp, fallbackTimestamp);
+  const rawPayload = JSON.stringify({
+    key: raw.key,
+    message: raw.message,
+    ...(raw.participant ? { participant: raw.participant } : {}),
+    ...(raw.pushName ? { pushName: raw.pushName } : {}),
+    ...(raw.messageTimestamp !== undefined ? { messageTimestamp: raw.messageTimestamp } : {}),
+  });
+  return {
+    botId,
+    id: key.id,
+    senderId: String(senderId ?? ''),
+    senderName: typeof raw.pushName === 'string' ? raw.pushName : '',
+    fromMe,
+    timestamp,
+    receivedAt: Date.now(),
+    type,
+    text: String(text ?? ''),
+    mediaMimetype: media?.mimetype ?? null,
+    mediaSize: media?.size ?? null,
+    mediaName: media?.name ?? null,
+    mediaDuration: media?.duration ?? null,
+    mediaPtt: media?.ptt === true,
+    mediaDownloaded: false,
+    mediaPath: null,
+    mediaError: media && media.available === false ? 'media-unavailable' : null,
+    raw: rawPayload,
+    viewed: 0,
+  };
+}
+
 export function rawMediaDownloadable(raw) {
   if (!raw || typeof raw !== 'object') return false;
   let content = raw.message;

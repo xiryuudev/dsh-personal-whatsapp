@@ -111,6 +111,36 @@ CREATE TABLE IF NOT EXISTS groups (
   updated_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (bot_id, jid)
 );
+CREATE TABLE IF NOT EXISTS message_reactions (
+  bot_id TEXT NOT NULL,
+  chat_jid TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  sender_id TEXT NOT NULL,
+  emoji TEXT NOT NULL,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (bot_id, chat_jid, message_id, sender_id)
+);
+CREATE TABLE IF NOT EXISTS statuses (
+  bot_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  sender_id TEXT NOT NULL DEFAULT '',
+  sender_name TEXT NOT NULL DEFAULT '',
+  from_me INTEGER NOT NULL DEFAULT 0,
+  timestamp INTEGER NOT NULL,
+  received_at INTEGER NOT NULL,
+  type TEXT NOT NULL DEFAULT 'text',
+  text TEXT NOT NULL DEFAULT '',
+  media_mimetype TEXT,
+  media_size INTEGER,
+  media_name TEXT,
+  media_duration INTEGER,
+  media_downloaded INTEGER NOT NULL DEFAULT 0,
+  media_path TEXT,
+  media_error TEXT,
+  raw TEXT,
+  viewed INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (bot_id, id)
+);
 CREATE TABLE IF NOT EXISTS kv (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -170,6 +200,7 @@ export function messageFromRow(row) {
     deleted: row.deleted === 1,
     editedAt: row.edited_at ? Number(row.edited_at) : null,
     editCount: Number(row.edit_count) || 0,
+    reactions: Array.isArray(row.reactions) ? row.reactions : [],
     mentions: row.mentions_json ? JSON.parse(row.mentions_json)
       : row.mentions ? JSON.parse(row.mentions) : rawMentions(row.raw),
   };
@@ -189,6 +220,31 @@ function chatFromRow(row) {
     pinned: row.pinned === 1,
     archived: row.archived === 1,
     updatedAt: Number(row.updated_at) || 0,
+  };
+}
+
+function statusFromRow(row, senderName) {
+  if (!row) return null;
+  const hasMedia = MEDIA_TYPES.has(row.type);
+  return {
+    id: row.id,
+    botId: row.bot_id,
+    senderId: row.sender_id,
+    senderName: senderName ?? row.sender_name ?? '',
+    fromMe: row.from_me === 1,
+    timestamp: Number(row.timestamp),
+    receivedAt: Number(row.received_at),
+    type: row.type,
+    text: row.text,
+    media: hasMedia ? {
+      mimetype: row.media_mimetype ?? null,
+      size: row.media_size ?? null,
+      name: row.media_name ?? null,
+      duration: row.media_duration ?? null,
+      downloaded: row.media_downloaded === 1,
+      error: row.media_error ?? null,
+    } : null,
+    viewed: row.viewed === 1,
   };
 }
 
@@ -302,7 +358,7 @@ export class Store {
   }
 
   deleteAccount(botId) {
-    for (const table of ['chats', 'messages', 'contacts', 'groups']) {
+    for (const table of ['chats', 'messages', 'contacts', 'groups', 'message_reactions', 'statuses']) {
       this.#db.prepare(`DELETE FROM ${table} WHERE bot_id = ?`).run(botId);
     }
     this.#db.prepare('DELETE FROM accounts WHERE bot_id = ?').run(botId);
@@ -456,7 +512,33 @@ export class Store {
   }
 
   getChat(botId, jid) {
-    return chatFromRow(this.#db.prepare('SELECT * FROM chats WHERE bot_id = ? AND jid = ?').get(botId, jid));
+    const row = this.#db.prepare('SELECT * FROM chats WHERE bot_id = ? AND jid = ?').get(botId, jid);
+    if (!row) return null;
+    const chat = chatFromRow(row);
+    if (!row.name || looksMaskedPhone(row.name) || row.name === row.jid) {
+      const resolved = this.resolveName(botId, jid)
+        || (jid.endsWith('@g.us') ? this.getGroup(botId, jid)?.subject : '')
+        || '';
+      if (resolved && !looksMaskedPhone(resolved)) chat.name = resolved;
+    }
+    return chat;
+  }
+
+  setChatFlags(botId, jid, { pinned, archived } = {}) {
+    const sets = [];
+    const params = [];
+    if (typeof pinned === 'boolean') {
+      sets.push('pinned = ?');
+      params.push(pinned ? 1 : 0);
+    }
+    if (typeof archived === 'boolean') {
+      sets.push('archived = ?');
+      params.push(archived ? 1 : 0);
+    }
+    if (sets.length === 0) return this.getChat(botId, jid);
+    this.#db.prepare(`UPDATE chats SET ${sets.join(', ')}, updated_at = ? WHERE bot_id = ? AND jid = ?`)
+      .run(...params, Date.now(), botId, jid);
+    return this.getChat(botId, jid);
   }
 
   applyChatMeta(botId, jid, meta = {}) {
@@ -578,7 +660,7 @@ export class Store {
     params.push(capped);
     const rows = this.#db.prepare(`
       SELECT c.* FROM chats c WHERE ${where}
-      ORDER BY COALESCE(c.last_message_at, 0) DESC, c.updated_at DESC LIMIT ?
+      ORDER BY c.pinned DESC, COALESCE(c.last_message_at, 0) DESC, c.updated_at DESC LIMIT ?
     `).all(...params);
     if (rows.length === 0) return [];
     const contacts = new Map();
@@ -696,6 +778,67 @@ export class Store {
     return messageFromRow(this.#enrichRows([row])[0]);
   }
 
+  #loadReactions(rows) {
+    const map = new Map();
+    const idsByBot = new Map();
+    for (const row of rows) {
+      if (!row?.bot_id || !row?.chat_jid || !row?.id) continue;
+      let set = idsByBot.get(row.bot_id);
+      if (!set) {
+        set = new Set();
+        idsByBot.set(row.bot_id, set);
+      }
+      set.add(row.id);
+    }
+    for (const [botId, ids] of idsByBot) {
+      const list = [...ids];
+      const placeholders = list.map(() => '?').join(',');
+      const rowsForBot = this.#db.prepare(`
+        SELECT chat_jid, message_id, sender_id, emoji FROM message_reactions
+        WHERE bot_id = ? AND message_id IN (${placeholders})
+        ORDER BY updated_at ASC, sender_id ASC
+      `).all(botId, ...list);
+      for (const reaction of rowsForBot) {
+        const key = `${botId}\u0000${reaction.chat_jid}\u0000${reaction.message_id}`;
+        let entries = map.get(key);
+        if (!entries) {
+          entries = [];
+          map.set(key, entries);
+        }
+        entries.push(reaction);
+      }
+    }
+    return map;
+  }
+
+  setReaction(botId, chatJid, messageId, senderId, emoji, updatedAt = Date.now()) {
+    if (typeof emoji !== 'string' || !emoji) {
+      this.#db.prepare(`
+        DELETE FROM message_reactions
+        WHERE bot_id = ? AND chat_jid = ? AND message_id = ? AND sender_id = ?
+      `).run(botId, chatJid, messageId, senderId);
+      return;
+    }
+    this.#db.prepare(`
+      INSERT INTO message_reactions (bot_id, chat_jid, message_id, sender_id, emoji, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(bot_id, chat_jid, message_id, sender_id) DO UPDATE SET
+        emoji = excluded.emoji, updated_at = excluded.updated_at
+    `).run(botId, chatJid, messageId, senderId, emoji, Number(updatedAt) || Date.now());
+  }
+
+  listReactions(botId, chatJid, messageId) {
+    const map = this.#loadReactions([{ bot_id: botId, chat_jid: chatJid, id: messageId }]);
+    const entries = map.get(`${botId}\u0000${chatJid}\u0000${messageId}`) ?? [];
+    const accountJid = this.#db.prepare('SELECT account_jid FROM accounts WHERE bot_id = ?').get(botId)?.account_jid ?? null;
+    return entries.map(entry => ({
+      senderId: entry.sender_id,
+      name: this.resolveName(botId, entry.sender_id),
+      emoji: entry.emoji,
+      fromMe: Boolean(accountJid && entry.sender_id === accountJid),
+    }));
+  }
+
   #enrichRows(rows) {
     const cache = new Map();
     const nameFor = (botId, jid) => {
@@ -706,6 +849,15 @@ export class Store {
         cache.set(key, name);
       }
       return name;
+    };
+    const reactionMap = this.#loadReactions(rows);
+    const accountJids = new Map();
+    const accountJidFor = (botId) => {
+      if (!accountJids.has(botId)) {
+        accountJids.set(botId, this.#db.prepare('SELECT account_jid FROM accounts WHERE bot_id = ?')
+          .get(botId)?.account_jid ?? null);
+      }
+      return accountJids.get(botId);
     };
     return rows.map((row) => {
       if (!row) return row;
@@ -725,6 +877,14 @@ export class Store {
         });
         next = { ...next, mentions_json: JSON.stringify(enriched) };
       }
+      const reactionKey = `${row.bot_id}\u0000${row.chat_jid}\u0000${row.id}`;
+      const reactions = (reactionMap.get(reactionKey) ?? []).map(entry => ({
+        senderId: entry.sender_id,
+        name: nameFor(row.bot_id, entry.sender_id),
+        emoji: entry.emoji,
+        fromMe: Boolean(accountJidFor(row.bot_id) && entry.sender_id === accountJidFor(row.bot_id)),
+      }));
+      next = { ...next, reactions };
       return next;
     });
   }
@@ -909,7 +1069,13 @@ export class Store {
     };
   }
 
-  searchMessages(botId, q, limit = 50) {
+  searchMessages(botId, chatJidOrQuery, queryOrLimit, options) {
+    // New chat-scoped form: (botId, chatJid, q, { limit }). Legacy global form: (botId, q, limit).
+    if (typeof queryOrLimit === 'string' || arguments.length >= 4) {
+      return this.#searchChatMessages(botId, chatJidOrQuery, queryOrLimit, options);
+    }
+    const q = chatJidOrQuery;
+    const limit = queryOrLimit;
     const term = String(q ?? '').trim();
     if (!term) return [];
     const like = `%${term.replace(/[%_]/g, ch => `\\${ch}`)}%`;
@@ -922,6 +1088,122 @@ export class Store {
       ORDER BY m.timestamp DESC LIMIT ?
     `).all(botId, like, like, like, capped));
     return rows.map(row => ({ ...messageFromRow(row), chatName: row.chat_name || row.chat_jid }));
+  }
+
+  #searchChatMessages(botId, chatJid, q, { limit = 100 } = {}) {
+    const term = String(q ?? '').trim();
+    if (!term) return [];
+    const like = `%${term.replace(/[%_]/g, ch => `\\${ch}`)}%`;
+    const capped = Math.min(Math.max(Number(limit) || 100, 1), 200);
+    const rows = this.#enrichRows(this.#db.prepare(`
+      SELECT * FROM messages
+      WHERE bot_id = ? AND chat_jid = ? AND deleted = 0
+        AND (text LIKE ? ESCAPE '\\' OR sender_name LIKE ? ESCAPE '\\')
+      ORDER BY timestamp DESC, received_at DESC LIMIT ?
+    `).all(botId, chatJid, like, like, capped));
+    return rows.map(messageFromRow);
+  }
+
+  // ---- statuses ----
+  recordStatus(status) {
+    const timestamp = Number(status.timestamp) || Date.now();
+    const receivedAt = Number(status.receivedAt) || Date.now();
+    const result = this.#db.prepare(`
+      INSERT OR IGNORE INTO statuses (
+        bot_id, id, sender_id, sender_name, from_me, timestamp, received_at,
+        type, text, media_mimetype, media_size, media_name, media_duration,
+        media_downloaded, media_path, media_error, raw, viewed
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      status.botId, status.id, status.senderId ?? '', status.senderName ?? '',
+      status.fromMe ? 1 : 0, timestamp, receivedAt, status.type ?? 'text', status.text ?? '',
+      status.mediaMimetype ?? null, status.mediaSize ?? null, status.mediaName ?? null,
+      status.mediaDuration ?? null, status.mediaDownloaded ? 1 : 0, status.mediaPath ?? null,
+      status.mediaError ?? null, status.raw ?? null, status.viewed ? 1 : 0,
+    );
+    return Number(result.changes) > 0;
+  }
+
+  getStatusRow(botId, id) {
+    return this.#db.prepare('SELECT * FROM statuses WHERE bot_id = ? AND id = ?').get(botId, id);
+  }
+
+  #enrichStatuses(rows) {
+    const cache = new Map();
+    const nameFor = (botId, jid) => {
+      const key = `${botId}:${jid}`;
+      let name = cache.get(key);
+      if (name === undefined) {
+        name = this.resolveName(botId, jid);
+        cache.set(key, name);
+      }
+      return name;
+    };
+    return rows.map((row) => {
+      let name = row.sender_name || '';
+      if (!name && row.sender_id) {
+        name = nameFor(row.bot_id, row.sender_id);
+        if (!name) {
+          const mapped = this.resolveMappedJid(row.bot_id, row.sender_id);
+          if (mapped) name = nameFor(row.bot_id, mapped);
+        }
+      }
+      if (!name && row.from_me === 1) {
+        name = this.#db.prepare('SELECT name FROM accounts WHERE bot_id = ?').get(row.bot_id)?.name || '';
+      }
+      return statusFromRow(row, name);
+    });
+  }
+
+  getStatus(botId, id) {
+    const row = this.getStatusRow(botId, id);
+    if (!row) return null;
+    return this.#enrichStatuses([row])[0] ?? null;
+  }
+
+  listStatuses(botId, { sinceMs = Date.now() - 24 * 3600 * 1000 } = {}) {
+    const since = Number.isFinite(Number(sinceMs)) ? Number(sinceMs) : 0;
+    const rows = this.#db.prepare(`
+      SELECT * FROM statuses WHERE bot_id = ? AND timestamp >= ?
+      ORDER BY timestamp ASC, received_at ASC
+    `).all(botId, since);
+    return this.#enrichStatuses(rows);
+  }
+
+  markStatusViewed(botId, id) {
+    this.#db.prepare('UPDATE statuses SET viewed = 1 WHERE bot_id = ? AND id = ?').run(botId, id);
+    return this.getStatus(botId, id);
+  }
+
+  updateStatusMedia(botId, id, { path = null, mimetype = null, size = null, downloaded = true, error = null } = {}) {
+    this.#db.prepare(`
+      UPDATE statuses SET media_path = ?, media_mimetype = COALESCE(?, media_mimetype),
+        media_size = COALESCE(?, media_size), media_downloaded = ?, media_error = ?
+      WHERE bot_id = ? AND id = ?
+    `).run(path, mimetype, size, downloaded ? 1 : 0, error, botId, id);
+  }
+
+  deleteStatus(botId, id) {
+    const result = this.#db.prepare('DELETE FROM statuses WHERE bot_id = ? AND id = ?').run(botId, id);
+    return Number(result.changes) > 0;
+  }
+
+  listStatusRecipients(botId) {
+    const own = this.#db.prepare('SELECT account_jid FROM accounts WHERE bot_id = ?').get(botId)?.account_jid ?? null;
+    const rows = this.#db.prepare(`
+      SELECT jid FROM chats WHERE bot_id = ? AND kind = 'direct' AND jid LIKE '%@s.whatsapp.net'
+      UNION
+      SELECT jid FROM contacts WHERE bot_id = ? AND jid LIKE '%@s.whatsapp.net'
+    `).all(botId, botId);
+    const seen = new Set();
+    const out = [];
+    for (const row of rows) {
+      if (!row.jid || row.jid === own || seen.has(row.jid)) continue;
+      seen.add(row.jid);
+      out.push(row.jid);
+      if (out.length >= 300) break;
+    }
+    return out;
   }
 
   // ---- contacts ----

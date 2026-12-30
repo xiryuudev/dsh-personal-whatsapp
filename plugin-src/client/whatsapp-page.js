@@ -1,12 +1,20 @@
 import * as React from 'react';
 
+import bgApp from './assets/bg-app.webp';
+import bgThread from './assets/bg-thread.webp';
 import { api } from './api.js';
-import { NS } from './locale.js';
+import { EmojiPicker, QUICK_REACTIONS } from './emoji-picker.js';
+import {
+  IconArchive, IconAttach, IconBack, IconCamera, IconChat, IconChevron, IconCheck, IconClose,
+  IconContacts, IconDownload, IconEdit, IconEmoji, IconInfo, IconMedia, IconMore, IconPin,
+  IconPlus, IconQr, IconRefresh, IconReply, IconSearch, IconSend, IconSettings, IconSparkle,
+  IconStatus, IconTrash, IconAccounts, IconWhatsapp,
+} from './icons.js';
 
 const h = React.createElement;
 const { useState, useEffect, useCallback, useMemo, useRef, useReducer } = React;
 
-const TABS = ['chats', 'contacts', 'media', 'accounts', 'settings'];
+const TABS = ['chats', 'status', 'contacts', 'media', 'accounts', 'settings'];
 const MEDIA_KINDS = ['image', 'video', 'audio', 'document', 'sticker'];
 
 function cx(...values) {
@@ -131,7 +139,7 @@ function mergeLatest(previous, latest) {
   return [...map.values()].sort((a, b) => (a.timestamp - b.timestamp) || (a.receivedAt - b.receivedAt));
 }
 
-function Avatar({ name, jid, group, accountId }) {
+function Avatar({ name, jid, group, accountId, className }) {
   const [url, setUrl] = useState(null);
   useEffect(() => {
     if (!accountId || !jid) {
@@ -172,7 +180,7 @@ function Avatar({ name, jid, group, accountId }) {
       if (currentUrl) URL.revokeObjectURL(currentUrl);
     };
   }, [accountId, jid]);
-  return h('div', { className: cx('dpwa-avatar', group && 'is-group'), 'aria-hidden': true },
+  return h('div', { className: cx('dpwa-avatar', group && 'is-group', className), 'aria-hidden': true },
     url
       ? h('img', { className: 'dpwa-avatar-img', src: url, alt: '' })
       : initialOf(name, jid));
@@ -433,33 +441,230 @@ function MessageMedia({ t, accountId, message, onToast, onOpenMedia }) {
       !unavailable ? h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: download }, t('common.download')) : null));
 }
 
+function CornerFlourish({ className }) {
+  return h('svg', {
+    className: cx('dpwa-flourish', className), viewBox: '0 0 140 140', fill: 'none',
+    'aria-hidden': true, focusable: false,
+  },
+  h('path', { d: 'M3 3 C 34 5, 62 15, 84 33 C 98 45, 106 60, 108 80' }),
+  h('path', { d: 'M8 30 C 26 31, 44 38, 58 50 C 70 61, 78 74, 80 92' }),
+  h('path', { d: 'M30 8 C 31 26, 38 44, 50 58 C 61 70, 74 78, 92 80' }),
+  h('path', { d: 'M18 18 C 36 20, 54 28, 66 40' }),
+  h('path', { d: 'M96 96 C 88 100, 78 102, 68 98 C 60 95, 56 88, 58 82 C 60 76, 68 74, 72 78 C 76 82, 74 88, 68 89' }),
+  h('path', { d: 'M40 68 C 46 72, 52 80, 54 90 C 55 98, 50 104, 44 102 C 38 100, 38 92, 44 90' }),
+  h('circle', { cx: 112, cy: 86, r: 2.2, fill: 'currentColor', stroke: 'none' }),
+  h('circle', { cx: 86, cy: 112, r: 1.6, fill: 'currentColor', stroke: 'none' }),
+  h('circle', { cx: 126, cy: 100, r: 1.2, fill: 'currentColor', stroke: 'none' }));
+}
+
+function OrnamentDivider({ label, className }) {
+  return h('div', { className: cx('dpwa-divider', className) },
+    h('span', { className: 'dpwa-divider-line' }),
+    h('span', { className: 'dpwa-divider-mark', 'aria-hidden': true }, '✦'),
+    label ? h('span', { className: 'dpwa-divider-label' }, label) : null,
+    label ? h('span', { className: 'dpwa-divider-mark', 'aria-hidden': true }, '✦') : null,
+    h('span', { className: 'dpwa-divider-line' }));
+}
+
+function IconBtn({ icon: Icon, label, className, size = 18, ...rest }) {
+  return h('button', {
+    type: 'button', className: cx('dpwa-iconbtn', className), title: label, 'aria-label': label, ...rest,
+  }, h(Icon, { size }));
+}
+
+function StatusMedia({ t, accountId, item, className }) {
+  const path = `/accounts/${accountId}/statuses/${encodeURIComponent(item.id)}/media`;
+  const media = item.media || {};
+  const unavailable = media.error === 'media-unavailable';
+  const isVideo = item.type === 'video';
+  const { ref, url, loading, error, retry } = useMediaUrl(path, { auto: !unavailable, available: !unavailable });
+  return h('div', { className: cx('dpwa-status-media', className), ref },
+    unavailable ? h('div', { className: 'dpwa-status-media-state' }, t('media.unavailable')) : null,
+    !unavailable && loading ? h('div', { className: 'dpwa-status-media-state' }, t('common.loading')) : null,
+    !unavailable && error ? h('div', { className: 'dpwa-status-media-state' },
+      h('span', null, t('media.previewUnavailable')),
+      h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: retry }, t('media.retry'))) : null,
+    url && isVideo ? h('video', { className: 'dpwa-status-video', src: url, controls: true, autoPlay: true, playsInline: true }) : null,
+    url && !isVideo ? h('img', { className: 'dpwa-status-img', src: url, alt: item.text || t('status.title') }) : null);
+}
+
+function StatusViewer({ t, accountId, groups, startIndex, onClose, onViewed, onReply, onDelete, onToast }) {
+  const [gi, setGi] = useState(startIndex || 0);
+  const [ii, setIi] = useState(0);
+  const group = groups[gi] || groups[0];
+  const items = group?.items || [];
+  const item = items[ii] || null;
+
+  const goNext = useCallback(() => {
+    if (!group) { onClose?.(); return; }
+    if (ii + 1 < items.length) setIi(ii + 1);
+    else if (gi + 1 < groups.length) { setGi(gi + 1); setIi(0); }
+    else onClose?.();
+  }, [group, items.length, ii, gi, groups.length, onClose]);
+
+  const goPrev = useCallback(() => {
+    if (ii > 0) setIi(ii - 1);
+    else if (gi > 0) {
+      const prev = groups[gi - 1];
+      setGi(gi - 1);
+      setIi(Math.max(0, (prev?.items?.length || 1) - 1));
+    }
+  }, [ii, gi, groups]);
+
+  useEffect(() => {
+    if (!item) return undefined;
+    if (!item.fromMe && !item.viewed) {
+      api.request(`/accounts/${accountId}/statuses/${encodeURIComponent(item.id)}/view`, { method: 'POST', body: {} })
+        .then(() => onViewed?.(item.id)).catch(() => undefined);
+    }
+    const timer = setTimeout(goNext, item.type === 'image' || item.type === 'video' ? 6500 : 5000);
+    return () => clearTimeout(timer);
+  }, [accountId, item?.id, item?.viewed, item?.fromMe, item?.type, goNext, onViewed]);
+
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key === 'Escape') { event.preventDefault(); onClose?.(); }
+      else if (event.key === 'ArrowRight') { event.preventDefault(); goNext(); }
+      else if (event.key === 'ArrowLeft') { event.preventDefault(); goPrev(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [goNext, goPrev, onClose]);
+
+  if (!item || !group) return null;
+  const isMedia = item.type === 'image' || item.type === 'video';
+  return h('div', {
+    className: 'dpwa-status-viewer', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('status.title'),
+    onMouseDown: (event) => { if (event.target === event.currentTarget) onClose?.(); },
+  },
+  h('div', { className: 'dpwa-status-card' },
+    h('div', { className: 'dpwa-status-card-bg', 'aria-hidden': true }),
+    h('div', { className: 'dpwa-status-progress' },
+      items.map((entry, index) => h('span', {
+        key: entry.id,
+        className: cx('dpwa-status-seg', index < ii && 'is-done', index === ii && 'is-current', entry.viewed && 'is-viewed'),
+      }, index === ii ? h('span', { className: 'dpwa-status-seg-fill' }) : null))),
+    h('div', { className: 'dpwa-status-top' },
+      h(Avatar, { name: group.senderName, jid: group.senderId, accountId: accountId, className: 'is-sm' }),
+      h('div', { className: 'dpwa-status-who' },
+        h('strong', null, group.fromMe ? t('status.you') : (group.senderName || shortJid(group.senderId))),
+        h('span', null, fmtListTime(item.timestamp))),
+      h('button', { type: 'button', className: 'dpwa-status-close', 'aria-label': t('common.close'), onClick: onClose }, h(IconClose, { size: 18 }))),
+    h('div', { className: 'dpwa-status-body' },
+      isMedia
+        ? h(StatusMedia, { t, accountId, item: item, className: 'is-viewer' })
+        : h('div', { className: 'dpwa-status-text' }, item.text || `[${item.type}]`)),
+    h('button', { type: 'button', className: 'dpwa-status-nav is-prev', 'aria-label': t('status.prev'), onClick: goPrev }, h(IconBack, { size: 22 })),
+    h('button', { type: 'button', className: 'dpwa-status-nav is-next', 'aria-label': t('status.next'), onClick: goNext }, h(IconChevron, { size: 22 })),
+    h('div', { className: 'dpwa-status-actions' },
+      !item.fromMe ? h('button', {
+        type: 'button', className: 'dpwa-btn is-small is-glass',
+        onClick: () => onReply?.({ jid: group.senderId, name: group.senderName || shortJid(group.senderId) }),
+      }, h(IconReply, { size: 14 }), ` ${t('status.reply')}`) : null,
+      item.fromMe ? h('button', {
+        type: 'button', className: 'dpwa-btn is-small is-danger',
+        onClick: () => { if (window.confirm(t('status.deleteConfirm'))) void onDelete?.(item); },
+      }, h(IconTrash, { size: 14 }), ` ${t('common.delete')}`) : null,
+      h('span', { className: 'dpwa-status-pos' }, `${ii + 1} / ${items.length}`))));
+}
+
+function ChatInfoDrawer({ t, account, chat, onClose }) {
+  const [info, setInfo] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(chat.jid)}/info`)
+      .then((value) => { if (!cancelled) setInfo(value); })
+      .catch((cause) => { if (!cancelled) setError(cause?.message || String(cause)); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [account.botId, chat.jid]);
+
+  const name = info?.name || chat.name || shortJid(chat.jid);
+  return h(React.Fragment, null,
+    h('div', { className: 'dpwa-drawer-backdrop', onClick: onClose }),
+    h('aside', { className: 'dpwa-info-drawer', role: 'dialog', 'aria-label': t('info.title') },
+      h('div', { className: 'dpwa-info-head' },
+        h('strong', null, t('info.title')),
+        h('button', { type: 'button', className: 'dpwa-icon-plain', 'aria-label': t('common.close'), onClick: onClose }, h(IconClose, { size: 16 }))),
+      h('div', { className: 'dpwa-info-main' },
+        h(Avatar, { name, jid: chat.jid, group: chat.kind === 'group', accountId: account.botId }),
+        h('div', { className: 'dpwa-info-name' }, name),
+        h('div', { className: 'dpwa-info-sub' },
+          info?.kind === 'group' ? `${t('contacts.group')} · ${info?.size ?? 0} ${t('info.members')}` : (info?.number ? `+${info.number}` : shortJid(chat.jid))),
+        info?.about ? h('div', { className: 'dpwa-info-about' }, info.about) : null),
+      loading ? h('div', { className: 'dpwa-info-empty' }, t('common.loading')) : null,
+      error ? h('div', { className: 'dpwa-info-empty' }, error) : null,
+      info && !loading ? h(React.Fragment, null,
+        h('dl', { className: 'dpwa-info-meta' },
+          h('dt', null, 'JID'), h('dd', null, chat.jid),
+          info.about ? h(React.Fragment, null, h('dt', null, t('info.about')), h('dd', null, info.about)) : null,
+          info.description ? h(React.Fragment, null, h('dt', null, t('info.description')), h('dd', null, info.description)) : null),
+        Array.isArray(info.participants) && info.participants.length > 0 ? h('div', { className: 'dpwa-info-members' },
+          h('div', { className: 'dpwa-info-section-title' }, `${t('info.members')} (${info.size ?? info.participants.length})`),
+          h('div', { className: 'dpwa-info-member-list' },
+            info.participants.slice(0, 80).map((participant, index) => h('div', { key: `${participant.jid || index}-${index}`, className: 'dpwa-info-member' },
+              h('span', { className: 'dpwa-info-member-avatar', 'aria-hidden': true }, initialOf(participant.name, participant.jid)),
+              h('span', { className: 'dpwa-info-member-name' }, participant.name || participant.phoneNumber || shortJid(participant.jid)),
+              participant.admin ? h('span', { className: 'dpwa-info-member-tag' }, participant.admin === 'superadmin' ? '👑' : '★') : null))),
+          (info.participants.length > 80 || (info.size || 0) > 80)
+            ? h('div', { className: 'dpwa-info-more' }, `+${Math.max(0, (info.size || info.participants.length) - 80)} ${t('info.moreMembers')}`) : null) : null) : null));
+}
+
 function MessageItem({
-  t, accountId, message, isGroup, onReply, onDelete, onToast, onOpenMedia,
+  t, accountId, message, isGroup, onReply, onDelete, onToast, onOpenMedia, onReact, onReactMore,
   editing, editDraft, onEditDraftChange, onSaveEdit, onCancelEdit, savingEdit,
   onStartEdit, onToggleHistory, historyOpen, history, historyLoading, onJump,
 }) {
   const hasMedia = Boolean(message.media);
   const editable = message.fromMe && message.type === 'text' && !message.deleted;
   const edited = Boolean(message.editedAt) || (message.editCount || 0) > 0;
+  const reactions = Array.isArray(message.reactions) ? message.reactions : [];
+  const reactionGroups = useMemo(() => {
+    const map = new Map();
+    for (const reaction of reactions) {
+      if (!reaction?.emoji) continue;
+      let entry = map.get(reaction.emoji);
+      if (!entry) { entry = { emoji: reaction.emoji, count: 0, names: [], mine: false }; map.set(reaction.emoji, entry); }
+      entry.count += 1;
+      entry.mine = entry.mine || reaction.fromMe === true;
+      if (reaction.name) entry.names.push(reaction.name);
+    }
+    return [...map.values()];
+  }, [reactions]);
   return h('div', {
     className: cx('dpwa-msg-row', message.fromMe && 'is-me'),
     'data-message-id': message.id,
     onDoubleClick: (event) => {
       if (editing) return;
-      if (event.target.closest('button, a, input, textarea, select, .dpwa-bubble-quote, .dpwa-media-box')) return;
+      if (event.target.closest('button, a, input, textarea, select, .dpwa-bubble-quote, .dpwa-media-box, .dpwa-reactions')) return;
       event.preventDefault();
       onReply(message);
     },
   },
-    (!message.fromMe && isGroup) ? h('div', { className: 'dpwa-msg-sender' },
-      message.senderName || (message.senderId && message.senderId !== message.chatJid ? shortJid(message.senderId) : t('chat.unknownSender'))) : null,
+  (!message.fromMe && isGroup) ? h('div', { className: 'dpwa-msg-sender' },
+    message.senderName || (message.senderId && message.senderId !== message.chatJid ? shortJid(message.senderId) : t('chat.unknownSender'))) : null,
+  h('div', { className: 'dpwa-bubble-wrap' },
+    !editing ? h('div', { className: 'dpwa-react-bar', role: 'toolbar', 'aria-label': t('chat.react') },
+      QUICK_REACTIONS.map(emoji => h('button', {
+        key: emoji, type: 'button', className: 'dpwa-react-quick', title: emoji, 'aria-label': emoji,
+        onClick: (event) => { event.stopPropagation(); onReact?.(message, emoji); },
+      }, emoji)),
+      onReactMore ? h('button', {
+        type: 'button', className: 'dpwa-react-quick dpwa-react-more', title: t('chat.moreReactions'), 'aria-label': t('chat.moreReactions'),
+        onClick: (event) => { event.stopPropagation(); onReactMore(message); },
+      }, h(IconEmoji, { size: 15 })) : null) : null,
     h('div', { className: 'dpwa-bubble' },
       message.replyTo ? h('div', {
         className: cx('dpwa-bubble-quote', message.replyTo.id && 'is-clickable'),
         onClick: () => message.replyTo.id && onJump?.(message.replyTo.id),
       },
-        h('strong', null, t('chat.replyingTo')),
-        h('span', null, renderMentions(message.replyTo.text || message.replyTo.id || '', message.mentions))) : null,
+      h('strong', null, t('chat.replyingTo')),
+      h('span', null, renderMentions(message.replyTo.text || message.replyTo.id || '', message.mentions))) : null,
       hasMedia ? h(MessageMedia, { t, accountId, message, onToast, onOpenMedia }) : null,
       editing ? h('div', { className: 'dpwa-edit-box' },
         h('textarea', {
@@ -484,22 +689,29 @@ function MessageItem({
         edited ? h('span', { className: 'dpwa-edited-mark', title: message.editedAt ? fmtListTime(message.editedAt) : '' },
           `${t('chat.edited')}${message.editedAt ? ` ${fmtListTime(message.editedAt)}` : ''}`) : null,
         h('span', null, fmtTime(message.timestamp)),
-        message.fromMe ? h('span', null, message.isRead ? '✓✓' : '✓') : null)),
-    !editing ? h('div', { className: 'dpwa-bubble-actions' },
-      h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => onReply(message) }, t('chat.reply')),
-      h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => onDelete(message) }, t('chat.delete')),
-      editable ? h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => onStartEdit(message) }, t('chat.edit')) : null,
-      edited ? h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => onToggleHistory(message) }, t('chat.editHistory')) : null) : null,
-    historyOpen ? h('div', { className: 'dpwa-edit-history' },
-      h('div', { className: 'dpwa-edit-history-title' }, t('chat.editHistory')),
-      historyLoading ? h('div', { className: 'dpwa-small dpwa-muted' }, t('common.loading')) : null,
-      !historyLoading && (!history || history.length === 0)
-        ? h('div', { className: 'dpwa-small dpwa-muted' }, t('chat.noEditHistory')) : null,
-      (history || []).map(entry => h('div', { key: entry.version, className: 'dpwa-edit-version' },
-        h('div', { className: 'dpwa-edit-version-meta' }, `${t('chat.beforeEdit')} #${entry.version} · ${fmtListTime(entry.editedAt)}`),
-        h('div', { className: 'dpwa-edit-version-text' }, entry.text || `[${entry.type}]`))),
-      message.editedAt ? h('div', { className: 'dpwa-edit-version-meta dpwa-edit-current' },
-        `${t('chat.currentVersion')} · ${fmtListTime(message.editedAt)}`) : null) : null);
+        message.fromMe ? h('span', { className: 'dpwa-tick' + (message.isRead ? ' is-read' : '') }, message.isRead ? '✓✓' : '✓') : null)),
+    reactionGroups.length > 0 ? h('div', { className: 'dpwa-reactions' },
+      reactionGroups.map((entry) => h('button', {
+        key: entry.emoji, type: 'button',
+        className: cx('dpwa-reaction-chip', entry.mine && 'is-mine'),
+        title: entry.names.join(', '),
+        onClick: (event) => { event.stopPropagation(); onReact?.(message, entry.emoji); },
+      }, h('span', { className: 'dpwa-reaction-emoji' }, entry.emoji), entry.count > 1 ? h('span', { className: 'dpwa-reaction-count' }, String(entry.count)) : null))) : null),
+  !editing ? h('div', { className: 'dpwa-bubble-actions' },
+    h('button', { type: 'button', className: 'dpwa-act', onClick: () => onReply(message) }, t('chat.reply')),
+    h('button', { type: 'button', className: 'dpwa-act is-danger', onClick: () => onDelete(message) }, t('chat.delete')),
+    editable ? h('button', { type: 'button', className: 'dpwa-act', onClick: () => onStartEdit(message) }, t('chat.edit')) : null,
+    edited ? h('button', { type: 'button', className: 'dpwa-act', onClick: () => onToggleHistory(message) }, t('chat.editHistory')) : null) : null,
+  historyOpen ? h('div', { className: 'dpwa-edit-history' },
+    h('div', { className: 'dpwa-edit-history-title' }, t('chat.editHistory')),
+    historyLoading ? h('div', { className: 'dpwa-small dpwa-muted' }, t('common.loading')) : null,
+    !historyLoading && (!history || history.length === 0)
+      ? h('div', { className: 'dpwa-small dpwa-muted' }, t('chat.noEditHistory')) : null,
+    (history || []).map(entry => h('div', { key: entry.version, className: 'dpwa-edit-version' },
+      h('div', { className: 'dpwa-edit-version-meta' }, `${t('chat.beforeEdit')} #${entry.version} · ${fmtListTime(entry.editedAt)}`),
+      h('div', { className: 'dpwa-edit-version-text' }, entry.text || `[${entry.type}]`))),
+    message.editedAt ? h('div', { className: 'dpwa-edit-version-meta dpwa-edit-current' },
+      `${t('chat.currentVersion')} · ${fmtListTime(message.editedAt)}`) : null) : null);
 }
 
 function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOpenMedia }) {
@@ -527,13 +739,22 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const [unreadDividerId, setUnreadDividerId] = useState(null);
   const [unreadCountAtOpen, setUnreadCountAtOpen] = useState(0);
   const [showScrollDown, setShowScrollDown] = useState(false);
-  const [mentionCandidates, setMentionCandidates] = useState([]);
-  const [mentionState, setMentionState] = useState(null);
-  const [pendingMentions, setPendingMentions] = useState([]);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState('');
   const [quickChats, setQuickChats] = useState([]);
   const [quickIndex, setQuickIndex] = useState(0);
+  const [mentionCandidates, setMentionCandidates] = useState([]);
+  const [mentionState, setMentionState] = useState(null);
+  const [pendingMentions, setPendingMentions] = useState([]);
+  const [emojiMode, setEmojiMode] = useState(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [menuJid, setMenuJid] = useState(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const [reactionBusy, setReactionBusy] = useState(null);
   const listRef = useRef(null);
   const fileInputRef = useRef(null);
   const composerRef = useRef(null);
@@ -543,6 +764,8 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const scrollTargetRef = useRef(null);
   const typingTimerRef = useRef(null);
   const lastTypingRef = useRef(0);
+  const rightCtrlRef = useRef(false);
+  const rightShiftRef = useRef(false);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(query.trim()), 250);
@@ -587,6 +810,12 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     setMentionState(null);
     setMentionCandidates([]);
     setPendingMentions([]);
+    setEmojiMode(null);
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchResults([]);
+    setInfoOpen(false);
+    setMenuJid(null);
   }, [account?.botId]);
 
   const openChat = useCallback(async (chat) => {
@@ -613,7 +842,13 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     setHistoryOpenId(null);
     setMentionState(null);
     setPendingMentions([]);
-  }, []);
+    setEmojiMode(null);
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchResults([]);
+    setInfoOpen(false);
+    setMenuJid(null);
+  }, [account?.botId]);
 
   const openQuickSwitch = useCallback(async () => {
     if (!account) return;
@@ -661,6 +896,48 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     if (!quickOpen) return;
     document.querySelector(`.dpwa-quick-item[data-index="${quickIndex}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [quickOpen, quickIndex]);
+
+  useEffect(() => {
+    const onDown = (event) => {
+      if (event.code === 'ControlRight') rightCtrlRef.current = true;
+      if (event.code === 'ShiftRight') rightShiftRef.current = true;
+      if (event.code === 'KeyE' && rightCtrlRef.current && rightShiftRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        setEmojiMode({ mode: 'insert' });
+      }
+    };
+    const onUp = (event) => {
+      if (event.code === 'ControlRight') rightCtrlRef.current = false;
+      if (event.code === 'ShiftRight') rightShiftRef.current = false;
+    };
+    const onBlur = () => { rightCtrlRef.current = false; rightShiftRef.current = false; };
+    window.addEventListener('keydown', onDown, true);
+    window.addEventListener('keyup', onUp, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onDown, true);
+      window.removeEventListener('keyup', onUp, true);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!emojiMode) return undefined;
+    const onDown = (event) => {
+      if (event.target?.closest?.('.dpwa-emoji-panel, .dpwa-emoji-trigger, .dpwa-react-more')) return;
+      setEmojiMode(null);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [emojiMode]);
+
+  useEffect(() => {
+    if (!menuJid) return undefined;
+    const onDown = (event) => { if (!event.target?.closest?.('.dpwa-chat-menu, .dpwa-chat-more')) setMenuJid(null); };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [menuJid]);
 
   const submitNewChat = useCallback(async () => {
     const jid = normalizeChatTarget(newChatValue);
@@ -804,6 +1081,24 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     lastScrollTopRef.current = el.scrollTop;
     setShowScrollDown(false);
   }, [messages.length, messagesLoading]);
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (!q || !account || !selectedJid) { setSearchResults([]); setSearchLoading(false); return undefined; }
+    let cancelled = false;
+    setSearchLoading(true);
+    const timer = setTimeout(async () => {
+      try {
+        const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages?q=${encodeURIComponent(q)}&limit=100`);
+        if (!cancelled) setSearchResults(result.messages || []);
+      } catch (cause) {
+        if (!cancelled) onToast(cause?.message || t('common.error'));
+      } finally {
+        if (!cancelled) setSearchLoading(false);
+      }
+    }, 250);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [account?.botId, selectedJid, searchQuery, onToast, t]);
 
   const scrollToBottom = useCallback(() => {
     const el = listRef.current;
@@ -1033,44 +1328,31 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const saveEdit = useCallback(async (message) => {
     if (!account || !selectedJid || savingEdit) return;
     const text = editDraft.trim();
-    if (!text) {
-      onToast(t('chat.editEmpty'));
-      return;
-    }
+    if (!text) { onToast(t('chat.editEmpty')); return; }
     setSavingEdit(true);
     try {
-      const result = await api.request(
-        `/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages/${encodeURIComponent(message.id)}/edit`,
-        { method: 'POST', body: { text: editDraft } },
-      );
-      if (result?.message) {
-        setMessages(previous => previous.map(item => (item.id === result.message.id ? result.message : item)));
-      }
+      const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages/${encodeURIComponent(message.id)}/edit`, {
+        method: 'POST', body: { text },
+      });
+      setMessages(previous => previous.map(entry => (entry.id === message.id ? result.message : entry)));
       setEditingId(null);
       setEditDraft('');
       onToast(t('chat.editSaved'));
-      void loadChats(true);
-      void loadLatest(true);
     } catch (cause) {
       onToast(cause?.message || t('common.error'));
     } finally {
       setSavingEdit(false);
     }
-  }, [account?.botId, selectedJid, savingEdit, editDraft, onToast, t, loadChats, loadLatest]);
+  }, [account?.botId, selectedJid, savingEdit, editDraft, onToast, t]);
 
   const toggleHistory = useCallback(async (message) => {
     if (!account || !selectedJid) return;
-    if (historyOpenId === message.id) {
-      setHistoryOpenId(null);
-      return;
-    }
+    if (historyOpenId === message.id) { setHistoryOpenId(null); return; }
     setHistoryOpenId(message.id);
     if (historyMap[message.id]) return;
     setHistoryLoadingId(message.id);
     try {
-      const result = await api.request(
-        `/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages/${encodeURIComponent(message.id)}/edits`,
-      );
+      const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages/${encodeURIComponent(message.id)}/edits`);
       setHistoryMap(previous => ({ ...previous, [message.id]: result.edits || [] }));
     } catch (cause) {
       onToast(cause?.message || t('common.error'));
@@ -1078,6 +1360,87 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
       setHistoryLoadingId(null);
     }
   }, [account?.botId, selectedJid, historyOpenId, historyMap, onToast, t]);
+
+  const reactMessage = useCallback(async (message, emoji) => {
+    if (!account || !selectedJid || reactionBusy) return;
+    const existing = Array.isArray(message.reactions) ? message.reactions : [];
+    const own = existing.find(reaction => reaction.fromMe);
+    const next = own && own.emoji === emoji ? '' : emoji;
+    const apply = (list) => list.map((entry) => {
+      if (entry.id !== message.id) return entry;
+      const filtered = (entry.reactions || []).filter(reaction => !reaction.fromMe);
+      return {
+        ...entry,
+        reactions: next
+          ? [...filtered, { senderId: account.accountJid || account.botId, name: t('common.you'), emoji: next, fromMe: true }]
+          : filtered,
+      };
+    });
+    setMessages(apply);
+    setSearchResults(apply);
+    setReactionBusy(message.id);
+    try {
+      const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages/${encodeURIComponent(message.id)}/react`, {
+        method: 'POST', body: { emoji: next },
+      });
+      if (result?.message) {
+        const replace = (list) => list.map(entry => (entry.id === result.message.id ? result.message : entry));
+        setMessages(replace);
+        setSearchResults(replace);
+      }
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+      await loadLatest(true);
+    } finally {
+      setReactionBusy(null);
+    }
+  }, [account?.accountJid, account?.botId, selectedJid, reactionBusy, loadLatest, onToast, t]);
+
+  const handleEmojiPick = useCallback((emoji) => {
+    if (emojiMode?.mode === 'reaction' && emojiMode.message) {
+      const target = emojiMode.message;
+      setEmojiMode(null);
+      void reactMessage(target, emoji);
+      return;
+    }
+    const el = composerRef.current;
+    const value = draft;
+    const start = el?.selectionStart ?? value.length;
+    const end = el?.selectionEnd ?? value.length;
+    const nextValue = value.slice(0, start) + emoji + value.slice(end);
+    setDraft(nextValue);
+    notifyTyping(true);
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      const pos = start + emoji.length;
+      try { el.setSelectionRange(pos, pos); } catch { /* ignore */ }
+    });
+  }, [emojiMode, reactMessage, draft, notifyTyping]);
+
+  const togglePin = useCallback(async (chat) => {
+    setMenuJid(null);
+    try {
+      await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(chat.jid)}/pin`, {
+        method: 'POST', body: { pinned: !chat.pinned },
+      });
+      await loadChats(true);
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    }
+  }, [account?.botId, loadChats, onToast, t]);
+
+  const toggleArchive = useCallback(async (chat) => {
+    setMenuJid(null);
+    try {
+      await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(chat.jid)}/archive`, {
+        method: 'POST', body: { archived: !chat.archived },
+      });
+      await loadChats(true);
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    }
+  }, [account?.botId, loadChats, onToast, t]);
 
   const markReadNow = useCallback(async () => {
     if (!account || !selectedJid) return;
@@ -1100,30 +1463,36 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     }
   }, [account?.botId, selectedJid, selected?.name, onToast, t]);
 
+  const connected = account?.connected === true;
+
+  useEffect(() => {
+    if (!connected || sending || quickOpen || emojiMode || mentionState) return;
+    const el = composerRef.current;
+    if (el && document.activeElement !== el) el.focus();
+  }, [selected?.nonce, sending, connected, quickOpen, emojiMode, mentionState]);
+
   if (!account) {
     return h('div', { className: 'dpwa-empty' }, t('accounts.empty'));
   }
 
   const isGroup = selected?.kind === 'group';
-  const connected = account.connected === true;
-
-  useEffect(() => {
-    if (!connected || sending || quickOpen) return;
-    const el = composerRef.current;
-    if (el && document.activeElement !== el) el.focus();
-  }, [selected?.nonce, sending, connected, quickOpen]);
+  const searchActive = searchOpen && searchQuery.trim().length > 0;
+  const pinnedChats = chats.filter(chat => chat.pinned && !chat.archived);
+  const normalChats = chats.filter(chat => !chat.pinned && !chat.archived);
+  const archivedChats = chats.filter(chat => chat.archived);
+  const visibleMessages = searchActive ? searchResults : messages;
 
   const renderMessages = () => {
     const nodes = [];
     let lastDay = '';
     let dividerShown = false;
-    for (const [index, message] of messages.entries()) {
+    for (const [index, message] of visibleMessages.entries()) {
       const day = fmtDay(message.timestamp);
       if (day !== lastDay) {
-        nodes.push(h('div', { key: `day-${day}-${message.id}`, className: 'dpwa-date' }, day));
+        nodes.push(h(OrnamentDivider, { key: `day-${day}-${message.id}`, label: day, className: 'is-date' }));
         lastDay = day;
       }
-      const showDivider = !dividerShown && (
+      const showDivider = !searchActive && !dividerShown && (
         (unreadDividerId && message.id === unreadDividerId)
         || (!unreadDividerId && index === 0 && unreadCountAtOpen > 0)
       );
@@ -1142,6 +1511,8 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         onDelete: deleteMessage,
         onToast,
         onOpenMedia,
+        onReact: (target, emoji) => void reactMessage(target, emoji),
+        onReactMore: (target) => setEmojiMode({ mode: 'reaction', message: target }),
         onJump: jumpToMessage,
         editing: editingId === message.id,
         editDraft,
@@ -1159,11 +1530,52 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     return nodes;
   };
 
+  const renderChatItem = (chat) => h('div', {
+    key: chat.jid,
+    role: 'button',
+    tabIndex: 0,
+    className: cx('dpwa-chatitem', selected?.jid === chat.jid && 'is-active', chat.unreadCount > 0 && 'has-unread'),
+    onClick: () => { setMenuJid(null); void openChat(chat); },
+    onKeyDown: (event) => {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void openChat(chat); }
+    },
+  },
+  h('span', { className: 'dpwa-avatar-ring' },
+    h(Avatar, { name: chat.name, jid: chat.jid, group: chat.kind === 'group', accountId: account.botId })),
+  h('span', { className: 'dpwa-chatitem-main' },
+    h('span', { className: 'dpwa-chatitem-top' },
+      h('span', { className: 'dpwa-chatitem-name' }, chat.name || chat.jid),
+      h('span', { className: 'dpwa-chatitem-top-right' },
+        chat.pinned ? h(IconPin, { size: 12, className: 'dpwa-chat-pinmark' }) : null,
+        h('span', { className: 'dpwa-chatitem-time' }, fmtListTime(chat.lastMessageAt)))),
+    h('span', { className: 'dpwa-chatitem-bottom' },
+      h('span', { className: 'dpwa-chatitem-preview' }, chat.lastMessagePreview || (chat.kind === 'group' ? t('contacts.group') : shortJid(chat.jid))),
+      chat.unreadCount > 0 ? h('span', { className: 'dpwa-unread' }, chat.unreadCount > 99 ? '99+' : String(chat.unreadCount)) : null)),
+  h('button', {
+    type: 'button',
+    className: 'dpwa-chat-more',
+    title: t('chat.moreActions'),
+    'aria-label': t('chat.moreActions'),
+    onClick: (event) => { event.stopPropagation(); setMenuJid(previous => (previous === chat.jid ? null : chat.jid)); },
+    onKeyDown: (event) => event.stopPropagation(),
+  }, h(IconMore, { size: 16 })),
+  menuJid === chat.jid ? h('div', { className: 'dpwa-chat-menu', role: 'menu', onClick: event => event.stopPropagation() },
+    h('button', {
+      type: 'button', role: 'menuitem', className: 'dpwa-chat-menu-item',
+      onClick: () => void togglePin(chat),
+    }, h(IconPin, { size: 14 }), chat.pinned ? t('chat.unpin') : t('chat.pin')),
+    h('button', {
+      type: 'button', role: 'menuitem', className: 'dpwa-chat-menu-item',
+      onClick: () => void toggleArchive(chat),
+    }, h(IconArchive, { size: 14 }), chat.archived ? t('chat.unarchive') : t('chat.archive'))) : null);
+
   const quickOverlay = quickOpen ? h('div', {
     className: 'dpwa-quick-backdrop',
     onMouseDown: (event) => { if (event.target === event.currentTarget) setQuickOpen(false); },
   },
-    h('div', { className: 'dpwa-quick', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('chat.quickSwitch') },
+  h('div', { className: 'dpwa-quick', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('chat.quickSwitch') },
+    h('div', { className: 'dpwa-quick-head' },
+      h(IconSearch, { size: 16 }),
       h('input', {
         className: 'dpwa-quick-input',
         autoFocus: true,
@@ -1187,40 +1599,55 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
             setQuickOpen(false);
           }
         },
-      }),
-      h('div', { className: 'dpwa-quick-list' },
-        quickFiltered.length === 0
-          ? h('div', { className: 'dpwa-quick-empty' }, t('chat.quickSwitchEmpty'))
-          : quickFiltered.map((chat, index) => h('button', {
-            key: chat.jid,
-            type: 'button',
-            className: cx('dpwa-quick-item', index === quickIndex && 'is-active'),
-            'data-index': index,
-            onMouseEnter: () => setQuickIndex(index),
-            onClick: () => chooseQuick(chat),
-          },
-          h('span', { className: 'dpwa-quick-name' }, chat.name || chat.jid),
-          h('span', { className: 'dpwa-quick-sub' }, `${chat.kind === 'group' ? `${t('contacts.group')} · ` : ''}${chat.jid}`)))),
-      h('div', { className: 'dpwa-quick-hint' }, t('chat.quickSwitchHint')))) : null;
+      })),
+    h('div', { className: 'dpwa-quick-list' },
+      quickFiltered.length === 0
+        ? h('div', { className: 'dpwa-quick-empty' }, t('chat.quickSwitchEmpty'))
+        : quickFiltered.map((chat, index) => h('button', {
+          key: chat.jid,
+          type: 'button',
+          className: cx('dpwa-quick-item', index === quickIndex && 'is-active'),
+          'data-index': index,
+          onMouseEnter: () => setQuickIndex(index),
+          onClick: () => chooseQuick(chat),
+        },
+        h('span', { className: 'dpwa-quick-name' }, chat.name || chat.jid),
+        h('span', { className: 'dpwa-quick-sub' }, `${chat.kind === 'group' ? `${t('contacts.group')} · ` : ''}${chat.jid}`)))),
+    h('div', { className: 'dpwa-quick-hint' }, t('chat.quickSwitchHint')))) : null;
+
+  const mentionPopup = mentionState && mentionQueryList.length > 0 ? h('div', { className: 'dpwa-mention-popup', role: 'listbox', 'aria-label': t('chat.mentions') },
+    mentionQueryList.map((candidate, index) => h('button', {
+      key: candidate.jid,
+      type: 'button',
+      role: 'option',
+      'aria-selected': index === (mentionState.activeIndex || 0),
+      className: cx('dpwa-mention-item', index === (mentionState.activeIndex || 0) && 'is-active'),
+      onMouseEnter: () => setMentionState(previous => previous ? { ...previous, activeIndex: index } : previous),
+      onMouseDown: (event) => { event.preventDefault(); insertMention(candidate); },
+    },
+    h('span', { className: 'dpwa-mention-name' }, candidate.name),
+    h('span', { className: 'dpwa-mention-digits' }, `@${candidate.digits}`)))) : null;
 
   return h('div', { className: 'dpwa-chats' },
     h('aside', { className: cx('dpwa-chatlist', selected && 'has-selection') },
       h('div', { className: 'dpwa-chatlist-head' },
-        h('input', {
-          className: 'dpwa-input',
-          type: 'search',
-          value: query,
-          placeholder: t('chat.search'),
-          'aria-label': t('chat.search'),
-          onChange: event => setQuery(event.target.value),
-        }),
-        h('div', { className: 'dpwa-newchat-row' },
+        h('div', { className: 'dpwa-chatlist-title-row' },
+          h('h2', { className: 'dpwa-chatlist-title' }, t('tab.chats')),
           h('button', {
-            type: 'button',
-            className: 'dpwa-btn is-small',
+            type: 'button', className: 'dpwa-newchat-btn', title: t('chat.newChat'), 'aria-label': t('chat.newChat'),
             'aria-expanded': newChatOpen,
             onClick: () => setNewChatOpen(open => !open),
-          }, `＋ ${t('chat.newChat')}`)),
+          }, h(IconPlus, { size: 16 }), h('span', null, t('chat.newChat')))),
+        h('div', { className: 'dpwa-search-wrap' },
+          h(IconSearch, { size: 15 }),
+          h('input', {
+            className: 'dpwa-input dpwa-chat-search',
+            type: 'search',
+            value: query,
+            placeholder: t('chat.search'),
+            'aria-label': t('chat.search'),
+            onChange: event => setQuery(event.target.value),
+          })),
         newChatOpen ? h('form', {
           className: 'dpwa-newchat-form',
           onSubmit: (event) => { event.preventDefault(); void submitNewChat(); },
@@ -1243,30 +1670,57 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
       h('div', { className: 'dpwa-chatlist-items' },
         chatsLoading && chats.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
         !chatsLoading && chats.length === 0 ? h('div', { className: 'dpwa-empty' }, t('chat.noChats')) : null,
-        chats.map(chat => h('button', {
-          key: chat.jid,
-          type: 'button',
-          className: cx('dpwa-chatitem', selected?.jid === chat.jid && 'is-active'),
-          onClick: () => void openChat(chat),
-        },
-        h(Avatar, { name: chat.name, jid: chat.jid, group: chat.kind === 'group', accountId: account.botId }),
-        h('span', { className: 'dpwa-chatitem-main' },
-          h('span', { className: 'dpwa-chatitem-top' },
-            h('span', { className: 'dpwa-chatitem-name' }, chat.name || chat.jid),
-            h('span', { className: 'dpwa-chatitem-time' }, fmtListTime(chat.lastMessageAt))),
-          h('span', { className: 'dpwa-chatitem-bottom' },
-            h('span', { className: 'dpwa-chatitem-preview' }, chat.lastMessagePreview || (chat.kind === 'group' ? t('contacts.group') : shortJid(chat.jid))),
-            chat.unreadCount > 0 ? h('span', { className: 'dpwa-unread' }, chat.unreadCount > 99 ? '99+' : String(chat.unreadCount)) : null)))))),
+        pinnedChats.length > 0 ? h(React.Fragment, null,
+          h('div', { className: 'dpwa-list-label' }, h(IconPin, { size: 11 }), t('chat.pinnedSection')),
+          pinnedChats.map(renderChatItem)) : null,
+        normalChats.map(renderChatItem),
+        archivedChats.length > 0 ? h(React.Fragment, null,
+          h('button', {
+            type: 'button', className: 'dpwa-archive-toggle',
+            onClick: () => setArchivedOpen(open => !open),
+          }, h(IconArchive, { size: 14 }), `${t('chat.archivedSection')} (${archivedChats.length})`, h(IconChevron, { size: 14, className: archivedOpen ? 'is-open' : '' })),
+          archivedOpen ? archivedChats.map(renderChatItem) : null) : null)),
     h('section', { className: cx('dpwa-thread', !selected && 'is-empty') },
-      !selected ? h('div', { className: 'dpwa-empty', style: { margin: 'auto' } }, t('chat.empty')) : h(React.Fragment, null,
+      !selected ? h('div', { className: 'dpwa-thread-empty' },
+        h('div', { className: 'dpwa-thread-empty-ornament', 'aria-hidden': true }, '✦'),
+        h('div', { className: 'dpwa-thread-empty-mark' }, h(IconWhatsapp, { size: 42 })),
+        h('div', { className: 'dpwa-thread-empty-title' }, t('title')),
+        h('div', { className: 'dpwa-thread-empty-sub' }, t('chat.empty')),
+        h('div', { className: 'dpwa-thread-empty-hint' }, t('chat.emptyHint'))) : h(React.Fragment, null,
+        h(CornerFlourish, { className: 'is-tl' }),
+        h(CornerFlourish, { className: 'is-tr' }),
+        h(CornerFlourish, { className: 'is-bl' }),
+        h(CornerFlourish, { className: 'is-br' }),
         h('header', { className: 'dpwa-thread-head' },
           h(Avatar, { name: selected.name, jid: selected.jid, group: isGroup, accountId: account.botId }),
           h('div', { className: 'dpwa-thread-title' },
             h('div', { className: 'dpwa-thread-name' }, selected.name || t('chat.unnamed')),
-            h('div', { className: 'dpwa-thread-sub' }, `${isGroup ? t('contacts.group') : ''}${isGroup ? ' · ' : ''}${selected.jid}`)),
+            h('div', { className: 'dpwa-thread-sub' }, `${isGroup ? t('contacts.group') : t('chat.direct')}${isGroup ? ' · ' : ' · '}${selected.jid}`),
+            h('span', { className: cx('dpwa-presence', connected ? 'is-online' : 'is-offline') }, connected ? t('status.connected') : t(`status.${account.state}`))),
           h('div', { className: 'dpwa-thread-actions' },
-            h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: markReadNow }, t('chat.markRead')),
-            h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: exportChat }, t('chat.export')))),
+            h(IconBtn, { icon: IconSearch, label: t('chat.searchInChat'), onClick: () => { setSearchOpen(open => !open); setSearchQuery(''); setSearchResults([]); } }),
+            h(IconBtn, { icon: IconInfo, label: t('info.title'), onClick: () => setInfoOpen(open => !open) }),
+            h(IconBtn, { icon: IconCheck, label: t('chat.markRead'), onClick: () => void markReadNow() }),
+            h(IconBtn, { icon: IconDownload, label: t('chat.export'), onClick: () => void exportChat() }))),
+        searchOpen ? h('div', { className: 'dpwa-thread-search' },
+          h(IconSearch, { size: 15 }),
+          h('input', {
+            className: 'dpwa-thread-search-input',
+            autoFocus: true,
+            value: searchQuery,
+            placeholder: t('chat.searchInChat'),
+            'aria-label': t('chat.searchInChat'),
+            onChange: event => setSearchQuery(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === 'Escape') { setSearchQuery(''); setSearchOpen(false); }
+            },
+          }),
+          searchQuery.trim() ? h('span', { className: 'dpwa-search-count' },
+            searchLoading ? t('common.loading') : `${searchResults.length} ${t('chat.searchResults')}`) : null,
+          h('button', {
+            type: 'button', className: 'dpwa-icon-plain', 'aria-label': t('common.close'),
+            onClick: () => { setSearchQuery(''); setSearchOpen(false); },
+          }, h(IconClose, { size: 15 }))) : null,
         h('div', {
           className: 'dpwa-messages',
           ref: listRef,
@@ -1285,11 +1739,13 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
             }
           },
         },
-        hasMore ? h('div', { style: { alignSelf: 'center' } },
-          h('button', { type: 'button', className: 'dpwa-btn is-small', disabled: loadingOlder, onClick: loadOlder },
+        !searchActive && hasMore ? h('div', { style: { alignSelf: 'center' } },
+          h('button', { type: 'button', className: 'dpwa-btn is-small is-glass', disabled: loadingOlder, onClick: loadOlder },
             loadingOlder ? t('common.loading') : t('chat.loadOlder'))) : null,
-        messagesLoading && messages.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
-        !messagesLoading && messages.length === 0 ? h('div', { className: 'dpwa-empty' }, t('chat.noMessages')) : null,
+        searchActive && searchLoading && searchResults.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
+        searchActive && !searchLoading && searchResults.length === 0 ? h('div', { className: 'dpwa-empty' }, t('chat.noSearchResults')) : null,
+        !searchActive && messagesLoading && messages.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
+        !searchActive && !messagesLoading && messages.length === 0 ? h('div', { className: 'dpwa-empty' }, t('chat.noMessages')) : null,
         renderMessages()),
         showScrollDown ? h('button', {
           type: 'button',
@@ -1297,8 +1753,8 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
           'aria-label': t('chat.scrollBottom'),
           title: t('chat.scrollBottom'),
           onClick: scrollToBottom,
-        }, h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
-          h('path', { d: 'M12 5v14M5 12l7 7 7-7' }))) : null,
+        }, h('span', { 'aria-hidden': true }, '↓')) : null,
+        infoOpen ? h(ChatInfoDrawer, { t, account, chat: selected, onClose: () => setInfoOpen(false) }) : null,
         h('footer', { className: 'dpwa-composer' },
           replyTo ? h('div', { className: 'dpwa-reply-banner' },
             h('span', null, `${t('chat.replyingTo')}: ${replyTo.text || replyTo.id}`),
@@ -1318,78 +1774,237 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
                 onChange: event => setPendingFile(previous => ({ ...previous, ptt: event.target.checked })),
               }), ` ${t('chat.voiceNote')}`) : null,
             h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => setPendingFile(null) }, t('common.cancel'))) : null,
-          mentionState && mentionQueryList.length > 0 ? h('div', { className: 'dpwa-mention-popup', role: 'listbox', 'aria-label': t('chat.mentions') },
-            mentionQueryList.map((candidate, index) => h('button', {
-              key: candidate.jid,
-              type: 'button',
-              role: 'option',
-              'aria-selected': index === (mentionState.activeIndex || 0),
-              className: cx('dpwa-mention-item', index === (mentionState.activeIndex || 0) && 'is-active'),
-              onMouseEnter: () => setMentionState(previous => previous ? { ...previous, activeIndex: index } : previous),
-              onMouseDown: (event) => { event.preventDefault(); insertMention(candidate); },
-            },
-            h('span', { className: 'dpwa-mention-name' }, candidate.name),
-            h('span', { className: 'dpwa-mention-digits' }, `@${candidate.digits}`)))) : null,
+          emojiMode ? h('div', { className: 'dpwa-emoji-popover' },
+            h(EmojiPicker, {
+              t,
+              title: emojiMode.mode === 'reaction' ? t('chat.reactTitle') : t('emoji.title'),
+              onPick: handleEmojiPick,
+              onClose: () => setEmojiMode(null),
+            })) : null,
+          mentionPopup,
           h('div', { className: 'dpwa-composer-row' },
             h('input', { type: 'file', ref: fileInputRef, style: { display: 'none' }, onChange: handleFile }),
             h('button', {
-              type: 'button', className: 'dpwa-icon-btn', title: t('chat.attach'), disabled: !connected || sending,
-              onClick: () => fileInputRef.current?.click(),
-            }, h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, 'aria-hidden': true },
-              h('path', { d: 'M21 11.5 12.5 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8' }))),
-            h('textarea', {
-              ref: composerRef,
-              rows: 1,
-              value: draft,
-              placeholder: connected ? t('chat.placeholder') : t(`status.${account.state}`),
-              'aria-label': t('chat.placeholder'),
+              type: 'button', className: 'dpwa-iconbtn dpwa-attach-btn', title: t('chat.attach'), 'aria-label': t('chat.attach'),
               disabled: !connected || sending,
-              onChange: (event) => {
-                const value = event.target.value;
-                setDraft(value);
-                notifyTyping(value.length > 0);
-                detectMention(value, event.target.selectionStart ?? value.length);
-              },
-              onClick: (event) => detectMention(draft, event.target.selectionStart ?? draft.length),
-              onPaste: handlePaste,
-              onKeyDown: (event) => {
-                if (mentionState) {
-                  const list = mentionQueryList;
-                  if (event.key === 'ArrowDown') {
-                    event.preventDefault();
-                    if (list.length) setMentionState(previous => previous ? { ...previous, activeIndex: (previous.activeIndex + 1) % list.length } : previous);
-                    return;
-                  }
-                  if (event.key === 'ArrowUp') {
-                    event.preventDefault();
-                    if (list.length) setMentionState(previous => previous ? { ...previous, activeIndex: (previous.activeIndex - 1 + list.length) % list.length } : previous);
-                    return;
-                  }
-                  if (event.key === 'Enter' || event.key === 'Tab') {
-                    if (list.length) {
+              onClick: () => fileInputRef.current?.click(),
+            }, h(IconAttach, { size: 18 })),
+            h('div', { className: 'dpwa-input-pill' },
+              h('textarea', {
+                ref: composerRef,
+                rows: 1,
+                value: draft,
+                placeholder: connected ? t('chat.placeholder') : t(`status.${account.state}`),
+                'aria-label': t('chat.placeholder'),
+                disabled: !connected || sending,
+                onChange: (event) => {
+                  const value = event.target.value;
+                  setDraft(value);
+                  notifyTyping(value.length > 0);
+                  detectMention(value, event.target.selectionStart ?? value.length);
+                },
+                onClick: (event) => detectMention(draft, event.target.selectionStart ?? draft.length),
+                onPaste: handlePaste,
+                onKeyDown: (event) => {
+                  if (mentionState) {
+                    const list = mentionQueryList;
+                    if (event.key === 'ArrowDown') {
                       event.preventDefault();
-                      insertMention(list[Math.min(mentionState.activeIndex || 0, list.length - 1)]);
+                      if (list.length) setMentionState(previous => previous ? { ...previous, activeIndex: (previous.activeIndex + 1) % list.length } : previous);
                       return;
                     }
-                    if (event.key === 'Tab') { event.preventDefault(); return; }
+                    if (event.key === 'ArrowUp') {
+                      event.preventDefault();
+                      if (list.length) setMentionState(previous => previous ? { ...previous, activeIndex: (previous.activeIndex - 1 + list.length) % list.length } : previous);
+                      return;
+                    }
+                    if (event.key === 'Enter' || event.key === 'Tab') {
+                      if (list.length) {
+                        event.preventDefault();
+                        insertMention(list[Math.min(mentionState.activeIndex || 0, list.length - 1)]);
+                        return;
+                      }
+                      if (event.key === 'Tab') { event.preventDefault(); return; }
+                    }
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      setMentionState(null);
+                      return;
+                    }
                   }
-                  if (event.key === 'Escape') {
+                  if (event.key === 'Enter' && !event.shiftKey) {
                     event.preventDefault();
-                    setMentionState(null);
-                    return;
+                    void send();
                   }
-                }
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault();
-                  void send();
-                }
-              },
-            }),
+                },
+              }),
+              h('button', {
+                type: 'button', className: 'dpwa-emoji-trigger', title: t('emoji.title'), 'aria-label': t('emoji.title'),
+                onClick: () => setEmojiMode(previous => (previous && previous.mode === 'insert' ? null : { mode: 'insert' })),
+              }, h(IconEmoji, { size: 19 }))),
             h('button', {
-              type: 'button', className: 'dpwa-btn is-primary dpwa-send', disabled: !connected || sending || (!draft.trim() && !pendingFile),
+              type: 'button', className: 'dpwa-send', title: t('chat.send'), 'aria-label': t('chat.send'),
+              disabled: !connected || sending || (!draft.trim() && !pendingFile),
               onClick: () => void send(),
-            }, sending ? t('common.loading') : t('chat.send')))))),
+            }, sending ? h('span', { className: 'dpwa-send-spinner', 'aria-hidden': true }) : h(IconSend, { size: 19 })))))),
     quickOverlay);
+}
+
+function StatusTab({ t, account, onToast, onOpenChat }) {
+  const [groups, setGroups] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [statusText, setStatusText] = useState('');
+  const [pendingFile, setPendingFile] = useState(null);
+  const [posting, setPosting] = useState(false);
+  const [viewer, setViewer] = useState(null);
+  const fileInputRef = useRef(null);
+
+  const load = useCallback(async (silent = false) => {
+    if (!account) { setGroups([]); return; }
+    if (!silent) setLoading(true);
+    try {
+      const result = await api.request(`/accounts/${account.botId}/statuses`);
+      setGroups(result.groups || []);
+    } catch (cause) {
+      if (!silent) onToast(cause?.message || t('common.error'));
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, [account?.botId, onToast, t]);
+
+  useEffect(() => { void load(false); }, [load]);
+  useEffect(() => {
+    if (!account) return undefined;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void load(true);
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [load, account?.botId]);
+  useEffect(() => { setGroups([]); setViewer(null); setStatusText(''); setPendingFile(null); }, [account?.botId]);
+
+  const pickFile = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (file.size > 32 * 1024 * 1024) { onToast(t('errors.dashboard', { message: '> 32 MB' })); return; }
+    const reader = new FileReader();
+    reader.onload = () => setPendingFile({
+      name: file.name,
+      mime: file.type || 'application/octet-stream',
+      size: file.size,
+      kind: String(file.type || '').startsWith('video/') ? 'video' : 'image',
+      dataUrl: String(reader.result || ''),
+    });
+    reader.onerror = () => onToast(t('common.error'));
+    reader.readAsDataURL(file);
+  };
+
+  const publish = async () => {
+    if (!account || posting) return;
+    if (!pendingFile && !statusText.trim()) return;
+    setPosting(true);
+    try {
+      await api.request(`/accounts/${account.botId}/statuses`, {
+        method: 'POST',
+        body: pendingFile
+          ? { kind: pendingFile.kind, data: pendingFile.dataUrl, mimetype: pendingFile.mime, caption: statusText }
+          : { text: statusText },
+      });
+      setStatusText('');
+      setPendingFile(null);
+      onToast(t('status.posted'));
+      await load(true);
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    } finally {
+      setPosting(false);
+    }
+  };
+
+  const markViewed = useCallback((id) => {
+    setGroups(previous => previous.map(group => ({
+      ...group,
+      items: group.items.map(item => (item.id === id ? { ...item, viewed: true } : item)),
+    })));
+  }, []);
+
+  const deleteStatus = useCallback(async (item) => {
+    if (!account) return;
+    try {
+      await api.request(`/accounts/${account.botId}/statuses/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+      const current = viewer;
+      setViewer(null);
+      await load(true);
+      if (current && groups[current]?.items?.length <= 1) {
+        onToast(t('status.deleted'));
+      }
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    }
+  }, [account?.botId, groups, viewer, load, onToast, t]);
+
+  if (!account) return h('div', { className: 'dpwa-empty' }, t('accounts.empty'));
+
+  const ownGroup = groups.find(group => group.fromMe);
+  return h('div', { className: 'dpwa-panel dpwa-status-panel' },
+    h('div', { className: 'dpwa-panel-head' },
+      h('h2', { className: 'dpwa-panel-title' }, t('status.title')),
+      h('button', { type: 'button', className: 'dpwa-btn is-small is-glass', onClick: () => void load(false) }, t('common.refresh'))),
+    h('section', { className: 'dpwa-status-composer' },
+      h('div', { className: 'dpwa-status-composer-head' },
+        h(IconStatus, { size: 18 }),
+        h('strong', null, t('status.updateTitle')),
+        h('span', { className: 'dpwa-small dpwa-muted' }, t('status.updateHint'))),
+      h('div', { className: 'dpwa-status-composer-row' },
+        h('textarea', {
+          className: 'dpwa-status-input',
+          rows: 2,
+          value: statusText,
+          placeholder: t('status.textPlaceholder'),
+          'aria-label': t('status.textPlaceholder'),
+          onChange: event => setStatusText(event.target.value),
+        }),
+        h('div', { className: 'dpwa-status-composer-actions' },
+          h('input', { type: 'file', ref: fileInputRef, style: { display: 'none' }, accept: 'image/*,video/*', onChange: pickFile }),
+          h('button', { type: 'button', className: 'dpwa-btn is-small is-glass', onClick: () => fileInputRef.current?.click() }, h(IconCamera, { size: 14 }), ` ${pendingFile ? pendingFile.name : t('status.addMedia')}`),
+          pendingFile ? h('button', { type: 'button', className: 'dpwa-btn is-small is-ghost', onClick: () => setPendingFile(null) }, t('common.cancel')) : null,
+          h('button', {
+            type: 'button', className: 'dpwa-btn is-small is-primary',
+            disabled: posting || (!statusText.trim() && !pendingFile),
+            onClick: () => void publish(),
+          }, posting ? t('common.loading') : t('status.publish')))),
+      pendingFile ? h('div', { className: 'dpwa-status-preview' },
+        h('span', { className: 'dpwa-small dpwa-muted' }, `${pendingFile.kind === 'video' ? t('chat.label.video') : t('chat.label.image')} · ${pendingFile.name} · ${fmtBytes(pendingFile.size)}`)) : null,
+      ownGroup && ownGroup.items.length > 0 ? h('div', { className: 'dpwa-status-own-list' },
+        ownGroup.items.map(item => h('div', { key: item.id, className: 'dpwa-status-own-item' },
+          h('span', { className: 'dpwa-status-own-text' }, item.text || `[${item.type}]`),
+          h('span', { className: 'dpwa-small dpwa-muted' }, `${fmtListTime(item.timestamp)} · ${item.viewed ? t('status.viewed') : t('status.unseen')}`)))) : null),
+    loading && groups.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
+    !loading && groups.length === 0 ? h('div', { className: 'dpwa-empty' }, t('status.empty')) : null,
+    h('div', { className: 'dpwa-status-groups' },
+      groups.map((group, index) => h('button', {
+        key: group.senderId || `own-${index}`,
+        type: 'button',
+        className: cx('dpwa-status-card-item', group.fromMe && 'is-own'),
+        onClick: () => setViewer(index),
+      },
+      h('span', { className: 'dpwa-avatar-ring is-status' },
+        h(Avatar, { name: group.senderName, jid: group.senderId, accountId: account.botId })),
+      h('span', { className: 'dpwa-status-card-main' },
+        h('span', { className: 'dpwa-status-card-name' }, group.fromMe ? t('status.you') : (group.senderName || shortJid(group.senderId))),
+        h('span', { className: 'dpwa-status-card-sub' }, `${group.items.length} ${t('status.items')} · ${fmtListTime(group.latestAt)}`)),
+      h(IconChevron, { size: 16 })))),
+    viewer !== null && groups[viewer] ? h(StatusViewer, {
+      t,
+      accountId: account.botId,
+      groups,
+      startIndex: viewer,
+      onClose: () => setViewer(null),
+      onViewed: markViewed,
+      onReply: (target) => { setViewer(null); onOpenChat?.(target); },
+      onDelete: deleteStatus,
+      onToast,
+    }) : null);
 }
 
 function ContactsTab({ t, account, onOpenChat, onToast }) {
@@ -1731,6 +2346,16 @@ function SettingsTab({ t, onToast }) {
         h('div', { className: 'dpwa-hint' }, info?.autoStart ? t('settings.on') : t('settings.off')))));
 }
 
+
+const RAIL_ICONS = {
+  chats: IconChat,
+  status: IconStatus,
+  contacts: IconContacts,
+  media: IconMedia,
+  accounts: IconAccounts,
+  settings: IconSettings,
+};
+
 export function WhatsappPage({ locale }) {
   const t = useT(locale);
   const [accountsData, setAccountsData] = useState({ accounts: [], totals: { configured: 0, connected: 0 }, provisioning: null });
@@ -1890,6 +2515,8 @@ export function WhatsappPage({ locale }) {
       t, account: activeAccount, openRequest, onOpenRequestHandled: handleOpenRequestHandled,
       onToast: showToast, onOpenMedia: openMedia,
     });
+  } else if (tab === 'status') {
+    content = h(StatusTab, { t, account: activeAccount, onToast: showToast, onOpenChat: openChat });
   } else if (tab === 'contacts') {
     content = h(ContactsTab, { t, account: activeAccount, onOpenChat: openChat, onToast: showToast });
   } else if (tab === 'media') {
@@ -1908,39 +2535,67 @@ export function WhatsappPage({ locale }) {
     content = h(SettingsTab, { t, onToast: showToast });
   }
 
-  return h('div', { className: 'dpwa-page' },
-    h('header', { className: 'dpwa-topbar' },
-      h('div', { className: 'dpwa-brand' },
-        h('span', { className: 'dpwa-brand-mark', 'aria-hidden': true },
-          h('svg', { width: 18, height: 18, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round' },
-            h('path', { d: 'M8 1.5a6.5 6.5 0 0 0-5.6 9.8L1.5 14.5l3.3-.9A6.5 6.5 0 1 0 8 1.5Z' }))),
-        h('span', null, t('title'))),
-      h('nav', { className: 'dpwa-tabs', role: 'tablist', 'aria-label': t('title') },
-        TABS.map(key => h('button', {
+  const connectedCount = accounts.filter(account => account.connected).length;
+
+  return h('div', {
+    className: 'dpwa-page',
+    style: { '--dpwa-bg-app': `url(${bgApp})`, '--dpwa-bg-thread': `url(${bgThread})` },
+  },
+  h('div', { className: 'dpwa-page-glow', 'aria-hidden': true }),
+  h('aside', { className: 'dpwa-rail', 'aria-label': t('title') },
+    h('div', { className: 'dpwa-rail-logo', 'aria-hidden': true },
+      h(IconWhatsapp, { size: 26 }),
+      h(IconSparkle, { size: 10, className: 'dpwa-rail-sparkle' })),
+    h('nav', { className: 'dpwa-rail-nav' },
+      TABS.map((key) => {
+        const Icon = RAIL_ICONS[key] || IconChat;
+        return h('button', {
           key,
           type: 'button',
-          role: 'tab',
-          'aria-selected': tab === key,
-          className: cx('dpwa-tab', tab === key && 'is-active'),
+          className: cx('dpwa-rail-btn', tab === key && 'is-active'),
+          title: t(`tab.${key}`),
+          'aria-label': t(`tab.${key}`),
+          'aria-current': tab === key ? 'page' : undefined,
           onClick: () => setTab(key),
-        }, t(`tab.${key}`)))),
+        }, h(Icon, { size: 20 }), h('span', { className: 'dpwa-rail-tip' }, t(`tab.${key}`)));
+      })),
+    h('div', { className: 'dpwa-rail-foot' },
+      h('div', {
+        className: cx('dpwa-rail-status', connectedCount > 0 ? 'is-online' : 'is-offline'),
+        title: connectedCount > 0 ? `${connectedCount} ${t('status.connected')}` : t('status.offline'),
+        'aria-hidden': true,
+      }))),
+  h('div', { className: 'dpwa-main' },
+    h('header', { className: 'dpwa-topbar' },
+      h('div', { className: 'dpwa-brand' },
+        h('span', { className: 'dpwa-brand-mark', 'aria-hidden': true }, h(IconWhatsapp, { size: 20 })),
+        h('div', { className: 'dpwa-brand-text' },
+          h('div', { className: 'dpwa-brand-title' }, t('title')),
+          h('div', { className: 'dpwa-brand-sub' }, activeAccount
+            ? `${activeAccount.name || t('chat.unnamed')} · ${t(`status.${activeAccount.state}`)}`
+            : t('accounts.empty')))),
       h('div', { className: 'dpwa-topbar-right' },
-        accounts.length > 0 ? h('select', {
-          className: 'dpwa-select',
-          'aria-label': t('account.selectLabel'),
-          value: activeAccount?.botId || '',
-          onChange: event => setBotId(event.target.value),
-        },
-        !activeAccount ? h('option', { value: '', disabled: true }, t('common.loading')) : null,
-        accounts.map(account => h('option', { key: account.botId, value: account.botId },
-          `${account.name} · ${t(`status.${account.state}`)}`))) : null,
-        h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: () => void reloadAccounts(false) }, t('common.refresh')))),
+        accounts.length > 0 ? h('div', { className: 'dpwa-account-pill' },
+          h('span', { className: cx('dpwa-status-dot', activeAccount?.connected ? 'is-online' : 'is-offline') }),
+          h('select', {
+            className: 'dpwa-select dpwa-account-select',
+            'aria-label': t('account.selectLabel'),
+            value: activeAccount?.botId || '',
+            onChange: event => setBotId(event.target.value),
+          },
+          !activeAccount ? h('option', { value: '', disabled: true }, t('common.loading')) : null,
+          accounts.map(account => h('option', { key: account.botId, value: account.botId },
+            `${account.name} · ${t(`status.${account.state}`)}`)))) : null,
+        h('button', {
+          type: 'button', className: 'dpwa-refresh-btn', title: t('common.refresh'), 'aria-label': t('common.refresh'),
+          onClick: () => void reloadAccounts(false),
+        }, h(IconRefresh, { size: 16 })))),
     error ? h('div', { className: 'dpwa-error-banner', role: 'alert' },
       h('span', null, t('errors.dashboard', { message: error?.message || String(error) })),
       h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: () => void reloadAccounts(false) }, t('common.retry'))) : null,
-    h('div', { className: 'dpwa-content' }, content),
-    viewer ? h(MediaOverlay, {
-      t, media: viewer, onClose: () => setViewer(null), onToast: showToast,
-    }) : null,
-    toast ? h('div', { className: 'dpwa-toast', role: 'status' }, toast.message) : null);
+    h('div', { className: 'dpwa-content' }, content)),
+  viewer ? h(MediaOverlay, {
+    t, media: viewer, onClose: () => setViewer(null), onToast: showToast,
+  }) : null,
+  toast ? h('div', { className: 'dpwa-toast', role: 'status' }, h(IconSparkle, { size: 13 }), h('span', null, toast.message)) : null);
 }

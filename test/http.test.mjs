@@ -56,6 +56,42 @@ test('v1 HTTP handler enforces Bearer token and routes endpoints', async (t) => 
       calls.push(['exportChat', botId, jid, format]);
       return { format, filename: 'chat.txt', mimetype: 'text/plain; charset=utf-8', content: 'hello-export' };
     },
+    react: async (botId, jid, id, payload) => {
+      calls.push(['react', botId, jid, id, payload]);
+      return { message: { id, reactions: [] } };
+    },
+    chatInfo: async (botId, jid) => {
+      calls.push(['chatInfo', botId, jid]);
+      return { jid, kind: 'direct', name: 'Alice', about: 'hi', pinned: false, archived: false };
+    },
+    setPinned: async (botId, jid, payload) => {
+      calls.push(['setPinned', botId, jid, payload]);
+      return { chat: { jid, pinned: payload.pinned } };
+    },
+    setArchived: async (botId, jid, payload) => {
+      calls.push(['setArchived', botId, jid, payload]);
+      return { chat: { jid, archived: payload.archived } };
+    },
+    statuses: async (botId) => {
+      calls.push(['statuses', botId]);
+      return { groups: [] };
+    },
+    sendStatus: async (botId, payload) => {
+      calls.push(['sendStatus', botId, payload]);
+      return { id: 'ST1', type: 'text', text: payload.text };
+    },
+    deleteStatus: async (botId, id) => {
+      calls.push(['deleteStatus', botId, id]);
+      return { deleted: true };
+    },
+    viewStatus: async (botId, id) => {
+      calls.push(['viewStatus', botId, id]);
+      return { id, viewed: true };
+    },
+    statusMediaFile: async (botId, id) => {
+      calls.push(['statusMediaFile', botId, id]);
+      return { path: mediaFile, mimetype: 'image/png', name: 'x.png', size: 4, inline: true };
+    },
   };
   const handler = createV1Handler({ service, settings, logger: silentLogger });
   const server = await listen(handler);
@@ -79,7 +115,11 @@ test('v1 HTTP handler enforces Bearer token and routes endpoints', async (t) => 
 
   response = await fetch(`${base}/accounts/b1/chats/6281%40s.whatsapp.net/messages?limit=10&before=500`, { headers });
   assert.equal(response.status, 200);
-  assert.deepEqual(calls.at(-1), ['messages', 'b1', '6281@s.whatsapp.net', { limit: '10', before: '500' }]);
+  assert.deepEqual(calls.at(-1), ['messages', 'b1', '6281@s.whatsapp.net', { limit: '10', before: '500', q: '' }]);
+
+  response = await fetch(`${base}/accounts/b1/chats/6281%40s.whatsapp.net/messages?q=halo`, { headers });
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls.at(-1), ['messages', 'b1', '6281@s.whatsapp.net', { limit: null, before: null, q: 'halo' }]);
 
   response = await fetch(`${base}/accounts/b1/chats/6281%40s.whatsapp.net/messages`, {
     method: 'POST',
@@ -119,6 +159,67 @@ test('v1 HTTP handler enforces Bearer token and routes endpoints', async (t) => 
   assert.equal(response.status, 200);
   assert.equal(await response.text(), 'hello-export');
   assert.match(response.headers.get('content-disposition'), /^attachment;/);
+
+  response = await fetch(`${base}/accounts/b1/chats/6281%40s.whatsapp.net/messages/M1/react`, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ emoji: '👍' }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls.at(-1), ['react', 'b1', '6281@s.whatsapp.net', 'M1', { emoji: '👍' }]);
+
+  response = await fetch(`${base}/accounts/b1/chats/6281%40s.whatsapp.net/info`, { headers });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).about, 'hi');
+  assert.deepEqual(calls.at(-1), ['chatInfo', 'b1', '6281@s.whatsapp.net']);
+
+  response = await fetch(`${base}/accounts/b1/chats/6281%40s.whatsapp.net/pin`, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ pinned: true }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls.at(-1), ['setPinned', 'b1', '6281@s.whatsapp.net', { pinned: true }]);
+
+  response = await fetch(`${base}/accounts/b1/chats/6281%40s.whatsapp.net/archive`, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ archived: true }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls.at(-1), ['setArchived', 'b1', '6281@s.whatsapp.net', { archived: true }]);
+
+  response = await fetch(`${base}/accounts/b1/statuses`, { headers });
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls.at(-1), ['statuses', 'b1']);
+
+  response = await fetch(`${base}/accounts/b1/statuses`, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'Status baru' }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls.at(-1), ['sendStatus', 'b1', { text: 'Status baru' }]);
+
+  response = await fetch(`${base}/accounts/b1/statuses/ST1/view`, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls.at(-1), ['viewStatus', 'b1', 'ST1']);
+
+  response = await fetch(`${base}/accounts/b1/statuses/ST1`, { method: 'DELETE', headers });
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls.at(-1), ['deleteStatus', 'b1', 'ST1']);
+
+  response = await fetch(`${base}/accounts/b1/statuses/ST1/media`, { headers });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.match(response.headers.get('content-disposition'), /^inline;/);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.equal(await response.text(), 'PNGD');
+  assert.deepEqual(calls.at(-1), ['statusMediaFile', 'b1', 'ST1']);
 
   response = await fetch(`${base}/tidak-ada`, { headers });
   assert.equal(response.status, 404);

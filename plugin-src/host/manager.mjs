@@ -17,10 +17,13 @@ import { createWhatsappWebSession } from '../../src/channels/whatsapp/whatsapp-w
 import { deriveWhatsappBotId, maskWhatsappAccount } from '../../src/channels/whatsapp/config-store.mjs';
 import { markdownToWhatsapp } from '../../src/channels/whatsapp/whatsapp-markdown.mjs';
 import { AppError, badRequest, notFound, upstream } from './errors.mjs';
-import { extensionForMime, normalizeMessage, parseRawMessage, quotedForRow, rawMediaDownloadable, splitMessageText } from './normalize.mjs';
+import { extensionForMime, normalizeMessage, normalizeStatus, parseRawMessage, quotedForRow, rawMediaDownloadable, splitMessageText } from './normalize.mjs';
 
 const RECONNECT_DELAYS_MS = [1_000, 3_000, 5_000, 10_000, 30_000, 60_000];
 const SEND_TIMEOUT_MS = 180_000;
+const STATUS_SEND_TIMEOUT_MS = 180_000;
+const STATUS_MEDIA_MAX_BYTES = 32 * 1024 * 1024;
+const CHAT_INFO_TIMEOUT_MS = 8_000;
 const MEDIA_DOWNLOAD_TIMEOUT_MS = 90_000;
 const PROVISION_TTL_MS = 60_000;
 const PROVISION_POLL_MS = 2_000;
@@ -60,6 +63,18 @@ function decodeBytes(value) {
   if (typeof value === 'string' && value) return Buffer.from(value, 'base64');
   if (value && typeof value === 'object' && Array.isArray(value.data)) return Buffer.from(value.data);
   return null;
+}
+
+function decodeBase64(value) {
+  if (typeof value !== 'string' || !value) throw badRequest('data base64 wajib diisi', 'invalid-media-data');
+  let base64 = value.trim();
+  const marker = base64.indexOf('base64,');
+  if (base64.startsWith('data:') && marker !== -1) base64 = base64.slice(marker + 'base64,'.length);
+  base64 = base64.replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) throw badRequest('data base64 tidak valid', 'invalid-media-data');
+  const buffer = Buffer.from(base64, 'base64');
+  if (buffer.length === 0) throw badRequest('Data media kosong', 'invalid-media-data');
+  return buffer;
 }
 
 function nonAdJid(jid) {
@@ -408,6 +423,7 @@ export class WhatsappManager {
     guard('contacts.update', contacts => this.#ingestContacts(botId, contacts));
     guard('lid-mapping.update', pair => this.#ingestLidPair(botId, pair?.lid, pair?.pn));
     guard('messages.update', updates => this.#handleMessageUpdates(botId, rt, updates));
+    guard('messages.reaction', updates => this.#handleReactions(botId, rt, updates));
     guard('message-receipt.update', updates => this.#handleMessageReceipts(botId, updates));
     guard('chats.upsert', chats => this.#upsertChats(botId, chats));
     guard('chats.update', chats => this.#updateChats(botId, chats));
@@ -502,8 +518,6 @@ export class WhatsappManager {
     this.#store.applyChatMeta(botId, canonicalId, {
       kind,
       name,
-      archived: typeof chat.archived === 'boolean' ? chat.archived : undefined,
-      pinned: typeof chat.pinned === 'boolean' ? chat.pinned : undefined,
       timestamp,
       unreadCount,
     });
@@ -542,6 +556,10 @@ export class WhatsappManager {
     let inserted = 0;
     for (const raw of messages) {
       try {
+        if (raw?.key?.remoteJid === 'status@broadcast') {
+          this.#recordIncomingStatus(botId, rt, raw, accountJid);
+          continue;
+        }
         if (this.#handleSecretEdit(botId, rt, raw)) continue;
         const normalized = this.#canonicalizeMessage(botId, normalizeMessage(raw, { botId, accountJid }));
         if (!normalized) continue;
@@ -858,6 +876,10 @@ export class WhatsappManager {
       this.#ingestLidPair(botId, key.remoteJid, key.remoteJidAlt);
       this.#ingestLidPair(botId, key.participant, key.participantAlt);
     }
+    if (key?.remoteJid === 'status@broadcast') {
+      this.#recordIncomingStatus(botId, rt, raw, accountJid);
+      return;
+    }
     if (this.#handleSecretEdit(botId, rt, raw)) return;
     const msg = this.#canonicalizeMessage(botId, normalizeMessage(raw, { botId, accountJid }));
     if (!msg) return;
@@ -874,6 +896,37 @@ export class WhatsappManager {
     if (inserted && !msg.fromMe) rt.stats.messagesReceived += 1;
     if (group && !this.#store.getGroup(botId, msg.chatJid)) {
       void this.#refreshGroupMeta(botId, rt, msg.chatJid);
+    }
+  }
+
+  #recordIncomingStatus(botId, rt, raw, accountJid = '') {
+    const status = normalizeStatus(raw, { botId, accountJid });
+    if (!status) return;
+    this.#store.recordStatus(status);
+    if (!status.fromMe && status.senderId && status.senderName) {
+      this.#store.upsertContact(botId, status.senderId, { notifyName: status.senderName });
+    }
+  }
+
+  #handleReactions(botId, rt, updates) {
+    const bot = this.#configStore.get(botId);
+    const accountJid = rt.identity?.accountJid ?? bot?.accountJid ?? '';
+    for (const entry of Array.isArray(updates) ? updates : []) {
+      const target = entry?.key;
+      const reaction = entry?.reaction;
+      if (!target?.remoteJid || !target?.id || !reaction) continue;
+      if (target.remoteJid === 'status@broadcast') continue;
+      const chatJid = this.#store.canonicalChatJid(botId, target.remoteJid);
+      if (!chatJid) continue;
+      const own = reaction.key?.fromMe === true;
+      const rawSender = own
+        ? accountJid
+        : (reaction.key?.participant ?? reaction.key?.remoteJid ?? '');
+      if (!rawSender) continue;
+      const senderId = this.#store.canonicalChatJid(botId, rawSender) || rawSender;
+      const emoji = typeof reaction.text === 'string' ? reaction.text : '';
+      const updatedAt = Number(reaction.senderTimestampMs) || Date.now();
+      this.#store.setReaction(botId, chatJid, target.id, senderId, emoji, updatedAt);
     }
   }
 
@@ -932,6 +985,50 @@ export class WhatsappManager {
     const message = this.#store.getMessage(botId, chatJid, messageId);
     if (!message) throw notFound('Pesan tidak ditemukan', 'unknown-message');
     return { message, edits: this.#store.listEdits(botId, chatJid, messageId) };
+  }
+
+  async reactMessage(botId, chatJid, messageId, { emoji } = {}) {
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    if (!MESSAGE_ID_PATTERN.test(messageId)) throw badRequest('messageId tidak valid');
+    if (typeof emoji !== 'string' || emoji.length > 32 || (emoji.length > 0 && !emoji.trim())) {
+      throw badRequest('emoji tidak valid', 'invalid-emoji');
+    }
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    chatJid = this.#store.canonicalChatJid(botId, chatJid);
+    const row = this.#store.getMessageRow(botId, chatJid, messageId);
+    if (!row || row.deleted === 1) throw notFound('Pesan tidak ditemukan', 'unknown-message');
+    const raw = parseRawMessage(row.raw);
+    const key = raw?.key && typeof raw.key === 'object' ? { ...raw.key } : {};
+    key.remoteJid = row.chat_jid;
+    key.id = row.id;
+    key.fromMe = row.from_me === 1;
+    if (key.remoteJid.endsWith('@g.us')) {
+      if (key.fromMe) {
+        delete key.participant;
+      } else {
+        const participant = row.sender_id || raw?.participant || key.participant || key.participantAlt || '';
+        if (participant) key.participant = participant;
+        else delete key.participant;
+      }
+    } else {
+      delete key.participant;
+    }
+    const { rt, sock } = this.#requireConnected(botId);
+    try {
+      await withTimeout(
+        sock.sendMessage(row.chat_jid, { react: { text: emoji, key } }, {}),
+        SEND_TIMEOUT_MS,
+        'Pengiriman reaksi ke WhatsApp timeout',
+      );
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw upstream('Gagal mengirim reaksi ke WhatsApp', 'react-failed');
+    }
+    const bot = this.#configStore.get(botId);
+    const accountJid = rt.identity?.accountJid ?? bot?.accountJid ?? '';
+    const senderId = this.#store.canonicalChatJid(botId, accountJid) || accountJid;
+    if (senderId) this.#store.setReaction(botId, row.chat_jid, row.id, senderId, emoji);
+    return { message: this.#store.getMessage(botId, row.chat_jid, row.id) };
   }
 
   async refreshContacts(botId) {
@@ -1283,6 +1380,255 @@ export class WhatsappManager {
     };
   }
 
+  // ---------------- statuses ----------------
+
+  async sendStatus(botId, {
+    text, kind, data, mimetype = '', caption = '', recipients,
+  } = {}) {
+    const bot = this.#configStore.get(botId);
+    if (!bot) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const supported = ['image', 'video', 'audio', 'document'];
+    const isMedia = supported.includes(kind);
+    if (kind !== undefined && kind !== null && kind !== '' && kind !== 'text' && !isMedia) {
+      throw badRequest('kind status tidak didukung', 'invalid-status-kind');
+    }
+    const cleanKind = isMedia ? kind : 'text';
+    let buffer = null;
+    let cleanMime = '';
+    let documentName = null;
+    if (isMedia) {
+      if (typeof data !== 'string' || !data) throw badRequest('data media wajib diisi', 'invalid-media-data');
+      buffer = decodeBase64(data);
+      if (buffer.length > STATUS_MEDIA_MAX_BYTES) {
+        throw new AppError(413, 'payload-too-large', 'Ukuran media melebihi 32 MB');
+      }
+      cleanMime = typeof mimetype === 'string' && mimetype.trim()
+        ? mimetype.trim().split(';')[0]
+        : (cleanKind === 'image' ? 'image/jpeg' : cleanKind === 'video' ? 'video/mp4'
+          : cleanKind === 'audio' ? 'audio/ogg' : 'application/octet-stream');
+      if (cleanKind === 'document') {
+        documentName = safeFileName(`status${extensionForMime(cleanMime)}`, 'document');
+      }
+    } else if (typeof text !== 'string' || !text.trim()) {
+      throw badRequest('Teks status tidak boleh kosong', 'empty-text');
+    }
+    const { rt, sock } = this.#requireConnected(botId);
+    const accountJid = rt.identity?.accountJid ?? bot.accountJid ?? '';
+    let statusJidList;
+    if (recipients !== undefined && recipients !== null) {
+      if (!Array.isArray(recipients) || recipients.length > 300) {
+        throw badRequest('recipients harus array jid maksimal 300', 'invalid-recipients');
+      }
+      for (const jid of recipients) {
+        if (typeof jid !== 'string' || !JID_PATTERN.test(jid)) {
+          throw badRequest('recipients berisi jid tidak valid', 'invalid-recipients');
+        }
+      }
+      statusJidList = [...new Set(recipients)];
+    } else {
+      statusJidList = this.#store.listStatusRecipients(botId);
+    }
+    if (accountJid && !statusJidList.includes(accountJid)) statusJidList.push(accountJid);
+    if (statusJidList.length === 0) throw badRequest('Tidak ada penerima status', 'no-status-recipients');
+    const captionText = typeof caption === 'string' ? caption : '';
+    let content;
+    let options;
+    if (cleanKind === 'text') {
+      content = { text };
+      options = { statusJidList, backgroundColor: '#0b1e3f', font: 2 };
+    } else {
+      if (cleanKind === 'image') {
+        content = { image: buffer, mimetype: cleanMime, ...(captionText ? { caption: captionText } : {}) };
+      } else if (cleanKind === 'video') {
+        content = { video: buffer, mimetype: cleanMime, ...(captionText ? { caption: captionText } : {}) };
+      } else if (cleanKind === 'audio') {
+        content = { audio: buffer, mimetype: cleanMime };
+      } else {
+        content = {
+          document: buffer,
+          mimetype: cleanMime,
+          fileName: documentName,
+          ...(captionText ? { caption: captionText } : {}),
+        };
+      }
+      options = { statusJidList, mediaUploadTimeoutMs: 120_000 };
+    }
+    let result;
+    try {
+      result = await withTimeout(
+        sock.sendMessage('status@broadcast', content, options),
+        STATUS_SEND_TIMEOUT_MS,
+        'Pengiriman status ke WhatsApp timeout',
+      );
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw upstream('Gagal mengirim status ke WhatsApp', 'status-send-failed');
+    }
+    const fallbackTimestamp = Date.now();
+    let normalized = null;
+    if (result?.key) {
+      try {
+        normalized = normalizeStatus(
+          { ...result, key: { ...result.key, remoteJid: 'status@broadcast' } },
+          { botId, accountJid, fallbackTimestamp },
+        );
+      } catch {
+        normalized = null;
+      }
+    }
+    const id = result?.key?.id ?? randomBytes(10).toString('hex').toUpperCase();
+    const row = {
+      ...(normalized ?? {}),
+      botId,
+      id,
+      senderId: accountJid,
+      senderName: normalized?.senderName || '',
+      fromMe: true,
+      timestamp: normalized?.timestamp ?? fallbackTimestamp,
+      receivedAt: fallbackTimestamp,
+      type: cleanKind,
+      text: cleanKind === 'text' ? text : captionText,
+      mediaMimetype: isMedia ? cleanMime : null,
+      mediaSize: isMedia ? buffer.length : null,
+      mediaName: isMedia ? (documentName ?? normalized?.mediaName ?? null) : null,
+      mediaDuration: normalized?.mediaDuration ?? null,
+      mediaDownloaded: false,
+      mediaPath: null,
+      mediaError: null,
+      raw: normalized?.raw ?? (result ? JSON.stringify(result) : null),
+      viewed: 0,
+    };
+    this.#store.recordStatus(row);
+    return this.#store.getStatus(botId, id);
+  }
+
+  async deleteStatus(botId, id) {
+    if (typeof id !== 'string' || !MESSAGE_ID_PATTERN.test(id)) throw badRequest('statusId tidak valid');
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const row = this.#store.getStatusRow(botId, id);
+    if (!row) throw notFound('Status tidak ditemukan', 'unknown-status');
+    if (row.from_me !== 1) throw badRequest('Hanya status sendiri yang bisa dihapus', 'not-own-status');
+    const raw = parseRawMessage(row.raw);
+    const key = raw?.key && typeof raw.key === 'object' ? { ...raw.key } : {};
+    key.remoteJid = 'status@broadcast';
+    key.fromMe = true;
+    key.id = row.id;
+    const { sock } = this.#requireConnected(botId);
+    try {
+      await withTimeout(
+        sock.sendMessage('status@broadcast', { delete: key }, {}),
+        SEND_TIMEOUT_MS,
+        'Penghapusan status ke WhatsApp timeout',
+      );
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw upstream('Gagal menghapus status di WhatsApp', 'status-delete-failed');
+    }
+    this.#store.deleteStatus(botId, row.id);
+    return { deleted: true };
+  }
+
+  async markStatusViewed(botId, id) {
+    if (typeof id !== 'string' || !MESSAGE_ID_PATTERN.test(id)) throw badRequest('statusId tidak valid');
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const row = this.#store.getStatusRow(botId, id);
+    if (!row) throw notFound('Status tidak ditemukan', 'unknown-status');
+    const rt = this.#runtimes.get(botId);
+    const sock = rt?.connected ? rt.session?.socket : null;
+    if (sock && typeof sock.readMessages === 'function') {
+      try {
+        await withTimeout(
+          sock.readMessages([{ remoteJid: 'status@broadcast', id: row.id, participant: row.sender_id, fromMe: false }]),
+          5_000,
+          'status read timeout',
+        );
+      } catch {
+        // best effort
+      }
+    }
+    this.#store.markStatusViewed(botId, row.id);
+    return this.#store.getStatus(botId, row.id);
+  }
+
+  async getStatusMediaFile(botId, id) {
+    if (typeof id !== 'string' || !MESSAGE_ID_PATTERN.test(id)) throw badRequest('statusId tidak valid');
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const row = this.#store.getStatusRow(botId, id);
+    if (!row) throw notFound('Status tidak ditemukan', 'unknown-status');
+    if (!MEDIA_TYPES.has(row.type)) throw badRequest('Status ini bukan media', 'not-media');
+    const mimetype = row.media_mimetype || 'application/octet-stream';
+    const downloadName = safeFileName(row.media_name, `${row.type}${extensionForMime(mimetype)}`);
+    if (row.media_path) {
+      const absolute = resolve(this.#dataDir, row.media_path);
+      if (isInsideDir(this.#mediaRoot, absolute) && existsSync(absolute) && statSync(absolute).size >= 0) {
+        return {
+          path: absolute,
+          mimetype,
+          name: downloadName,
+          size: statSync(absolute).size,
+          inline: true,
+        };
+      }
+    }
+    const raw = parseRawMessage(row.raw);
+    if (!raw || !rawMediaDownloadable(raw)) {
+      throw badRequest('Media status tidak tersedia', 'media-unavailable');
+    }
+    const rt = this.#runtimes.get(botId);
+    if (!rt?.connected || !rt.session?.socket) {
+      throw new AppError(503, 'account-not-connected', 'Akun WhatsApp belum terhubung untuk mengunduh media');
+    }
+    let buffer;
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const sock = rt.session.socket;
+        const download = this.#downloadMedia(
+          { key: raw.key, message: raw.message },
+          'buffer',
+          {},
+          {
+            logger: this.#logger,
+            reuploadRequest: message => sock.updateMediaMessage(message),
+          },
+        );
+        buffer = await withTimeout(download, MEDIA_DOWNLOAD_TIMEOUT_MS, 'Unduhan media timeout');
+        lastError = null;
+        break;
+      } catch (error) {
+        lastError = error;
+        if (attempt === 0) await new Promise(resolveDelay => setTimeout(resolveDelay, 500));
+      }
+    }
+    if (lastError) {
+      if (lastError instanceof AppError) throw lastError;
+      throw new AppError(410, 'media-unavailable', 'Media gagal diunduh; coba lagi');
+    }
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      throw new AppError(410, 'media-unavailable', 'Media kosong atau tidak tersedia');
+    }
+    const ext = extensionForMime(mimetype, row.media_name ?? '');
+    const folder = join(this.#mediaRoot, botId, 'status');
+    hardenDir(folder);
+    const absolute = join(folder, `${safeSegment(id, 'media')}${ext}`);
+    writeFileSync(absolute, buffer, { mode: 0o600 });
+    const relative = absolute.slice(this.#dataDir.length + 1).split(sep).join('/');
+    this.#store.updateStatusMedia(botId, id, {
+      path: relative,
+      mimetype,
+      size: buffer.length,
+      downloaded: true,
+      error: null,
+    });
+    return {
+      path: absolute,
+      mimetype,
+      name: downloadName,
+      size: buffer.length,
+      inline: true,
+    };
+  }
+
   // ---------------- avatars ----------------
 
   async getAvatar(botId, jid) {
@@ -1583,6 +1929,107 @@ export class WhatsappManager {
   }
 
   // ---------------- contacts / groups ----------------
+
+  #setChatFlag(botId, chatJid, field, value) {
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    if (typeof value !== 'boolean') throw badRequest(`${field} harus boolean`, 'invalid-flag');
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const canonical = this.#store.canonicalChatJid(botId, chatJid);
+    if (!this.#store.getChat(botId, canonical)) throw notFound('Chat tidak ditemukan', 'unknown-chat');
+    this.#store.setChatFlags(botId, canonical, { [field]: value });
+    return { chat: this.#store.getChat(botId, canonical) };
+  }
+
+  setChatPinned(botId, chatJid, pinned) {
+    return this.#setChatFlag(botId, chatJid, 'pinned', pinned);
+  }
+
+  setChatArchived(botId, chatJid, archived) {
+    return this.#setChatFlag(botId, chatJid, 'archived', archived);
+  }
+
+  async getChatInfo(botId, chatJid) {
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    const bot = this.#configStore.get(botId);
+    if (!bot) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const canonical = this.#store.canonicalChatJid(botId, chatJid);
+    const chat = this.#store.getChat(botId, canonical);
+    if (!chat) throw notFound('Chat tidak ditemukan', 'unknown-chat');
+    const kind = canonical.endsWith('@g.us') ? 'group' : 'direct';
+    const rt = this.#runtimes.get(botId);
+    const sock = rt?.connected ? rt.session?.socket : null;
+    if (kind === 'direct') {
+      const name = this.#store.resolveName(botId, canonical) || chat.name || canonical;
+      let about = '';
+      if (sock && typeof sock.fetchStatus === 'function') {
+        try {
+          const result = await withTimeout(sock.fetchStatus(canonical), CHAT_INFO_TIMEOUT_MS, 'status fetch timeout');
+          const items = Array.isArray(result) ? result : [];
+          const mapped = this.#store.resolveMappedJid(botId, canonical);
+          const item = items.find(entry => entry?.id === canonical
+            || (mapped && entry?.id === mapped)
+            || (entry?.id && this.#store.canonicalChatJid(botId, entry.id) === canonical));
+          const status = item?.status;
+          if (typeof status === 'string') about = status;
+          else if (typeof status?.status === 'string') about = status.status;
+        } catch {
+          // best effort
+        }
+      }
+      return {
+        jid: canonical,
+        kind,
+        name,
+        number: canonical.split('@')[0],
+        about,
+        description: '',
+        participants: [],
+        size: 0,
+        pinned: chat.pinned,
+        archived: chat.archived,
+      };
+    }
+    const cached = this.#store.getGroup(botId, canonical);
+    let meta = null;
+    if (sock && typeof sock.groupMetadata === 'function') {
+      try {
+        meta = await withTimeout(sock.groupMetadata(canonical), CHAT_INFO_TIMEOUT_MS, 'group metadata timeout');
+        if (meta?.id) {
+          this.#store.upsertGroup(botId, meta.id, {
+            subject: meta.subject ?? '',
+            description: meta.desc ?? '',
+            participants: Array.isArray(meta.participants) ? meta.participants.length : 0,
+          });
+          if (meta.subject) this.#store.setChatName(botId, meta.id, meta.subject);
+        }
+      } catch {
+        meta = null;
+      }
+    }
+    const rawParticipants = Array.isArray(meta?.participants) ? meta.participants : [];
+    const participants = rawParticipants.map((participant) => {
+      const jid = participant.id;
+      const phoneNumber = participant.phoneNumber ?? null;
+      const lid = participant.lid ?? null;
+      const name = this.#store.resolveName(botId, phoneNumber || jid)
+        || (lid ? this.#store.resolveName(botId, lid) : '')
+        || '';
+      return { jid, name, phoneNumber, admin: participant.admin ?? null };
+    });
+    const name = meta?.subject || cached?.subject || chat.name || canonical;
+    return {
+      jid: canonical,
+      kind,
+      name,
+      number: null,
+      about: '',
+      description: meta?.desc ?? cached?.description ?? '',
+      participants,
+      size: participants.length || cached?.participants || 0,
+      pinned: chat.pinned,
+      archived: chat.archived,
+    };
+  }
 
   async getGroupInfo(botId, jid) {
     if (!JID_PATTERN.test(jid)) throw badRequest('jid tidak valid', 'invalid-target');

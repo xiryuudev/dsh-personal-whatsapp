@@ -132,3 +132,129 @@ test('store correct newest slice order and older cursor', () => withStore((store
   assert.equal(contacts.some(entry => entry.jid === chat && entry.kind === 'group'), true);
   assert.equal(contacts.some(entry => entry.jid === '628222@s.whatsapp.net'), true);
 }));
+
+test('message reactions set, replace, remove and enrich with name and fromMe', () => withStore((store) => {
+  const bot = 'whatsapp_eeeeeeeeeeeeeeeeeeeeeeee';
+  const own = '628000000001@s.whatsapp.net';
+  const chat = '628111@s.whatsapp.net';
+  store.upsertAccount({ botId: bot, name: 'Bot', accountJid: own, authDirectory: 'a' });
+  store.upsertContact(bot, chat, { notifyName: 'Alice' });
+  store.recordMessage({
+    botId: bot, chatJid: chat, id: 'M1', fromMe: false, senderId: chat, senderName: 'Alice',
+    timestamp: 1000, receivedAt: 1000, type: 'text', text: 'halo', isRead: true,
+  });
+  store.setReaction(bot, chat, 'M1', chat, '👍', 100);
+  store.setReaction(bot, chat, 'M1', own, '❤️', 200);
+  let message = store.getMessage(bot, chat, 'M1');
+  assert.deepEqual(message.reactions, [
+    { senderId: chat, name: 'Alice', emoji: '👍', fromMe: false },
+    { senderId: own, name: '', emoji: '❤️', fromMe: true },
+  ]);
+  store.setReaction(bot, chat, 'M1', chat, '😂', 300);
+  message = store.listMessages(bot, chat).messages[0];
+  assert.deepEqual(message.reactions.map(r => [r.senderId, r.emoji]), [[own, '❤️'], [chat, '😂']]);
+  assert.equal(store.listReactions(bot, chat, 'M1').length, 2);
+  store.setReaction(bot, chat, 'M1', chat, '', 400);
+  message = store.getMessage(bot, chat, 'M1');
+  assert.deepEqual(message.reactions.map(r => r.senderId), [own]);
+  assert.deepEqual(store.listReactions(bot, chat, 'M1').map(r => r.senderId), [own]);
+}));
+
+test('statuses record, window filter, view and recipients', () => withStore((store) => {
+  const bot = 'whatsapp_ffffffffffffffffffffffff';
+  const own = '628000000001@s.whatsapp.net';
+  const sender = '628222@s.whatsapp.net';
+  store.upsertAccount({ botId: bot, name: 'Bot', accountJid: own, authDirectory: 'a' });
+  store.upsertContact(bot, sender, { notifyName: 'Budi' });
+  const now = Date.now();
+  const base = {
+    botId: bot, id: 'S1', senderId: sender, senderName: '', fromMe: false,
+    timestamp: now - 25 * 3600 * 1000, receivedAt: now, type: 'text', text: 'lama',
+    raw: null, viewed: 0,
+  };
+  assert.equal(store.recordStatus(base), true);
+  assert.equal(store.recordStatus({ ...base, text: 'duplikat' }), false);
+  assert.equal(store.getStatusRow(bot, 'S1').text, 'lama');
+  assert.equal(store.recordStatus({
+    ...base, id: 'S2', timestamp: now - 1000, text: '', type: 'image',
+    mediaMimetype: 'image/jpeg', mediaSize: 10, mediaError: null,
+  }), true);
+  assert.equal(store.recordStatus({
+    ...base, id: 'S3', senderId: own, senderName: '', fromMe: true,
+    timestamp: now - 500, type: 'text', text: 'punya saya',
+  }), true);
+  const fresh = store.listStatuses(bot);
+  assert.deepEqual(fresh.map(s => s.id), ['S2', 'S3']);
+  assert.equal(fresh[0].senderName, 'Budi');
+  assert.equal(fresh[0].media.mimetype, 'image/jpeg');
+  assert.equal(fresh[0].viewed, false);
+  assert.equal(store.listStatuses(bot, { sinceMs: 0 }).length, 3);
+  const viewed = store.markStatusViewed(bot, 'S2');
+  assert.equal(viewed.viewed, true);
+  assert.equal(store.getStatusRow(bot, 'S2').viewed, 1);
+  store.updateStatusMedia(bot, 'S2', { path: 'media/bot/status/S2.jpg', mimetype: 'image/png', size: 42, downloaded: true });
+  const updated = store.getStatus(bot, 'S2');
+  assert.equal(updated.media.downloaded, true);
+  assert.equal(updated.media.size, 42);
+  assert.equal(updated.media.mimetype, 'image/png');
+  store.ensureChat(bot, '628333@s.whatsapp.net', 'direct');
+  store.ensureChat(bot, '1203@g.us', 'group');
+  store.upsertContact(bot, own, { name: 'Me' });
+  const recipients = store.listStatusRecipients(bot);
+  assert.ok(recipients.includes(sender));
+  assert.ok(recipients.includes('628333@s.whatsapp.net'));
+  assert.ok(!recipients.includes(own));
+  assert.ok(recipients.every(jid => jid.endsWith('@s.whatsapp.net')));
+  assert.equal(store.deleteStatus(bot, 'S1'), true);
+  assert.equal(store.getStatus(bot, 'S1'), null);
+}));
+
+test('chat flags persist locally and pinned chats sort first', () => withStore((store) => {
+  const bot = 'whatsapp_1234567890abcdef12345678';
+  const a = '628111@s.whatsapp.net';
+  const b = '628222@s.whatsapp.net';
+  const c = '628333@s.whatsapp.net';
+  for (const [jid, ts] of [[a, 3000], [b, 2000], [c, 1000]]) {
+    store.recordMessage({
+      botId: bot, chatJid: jid, id: `m-${ts}`, fromMe: false, senderId: jid,
+      timestamp: ts, receivedAt: ts, type: 'text', text: 'x', isRead: true,
+    });
+  }
+  assert.deepEqual(store.listChats(bot).map(chat => chat.jid), [a, b, c]);
+  assert.equal(store.setChatFlags(bot, c, { pinned: true }).pinned, true);
+  assert.deepEqual(store.listChats(bot).map(chat => chat.jid), [c, a, b]);
+  store.setChatFlags(bot, a, { archived: true });
+  assert.equal(store.getChat(bot, a).archived, true);
+  assert.equal(store.getChat(bot, a).pinned, false);
+  // WhatsApp metadata without flags must not overwrite local flag changes
+  store.applyChatMeta(bot, a, { unreadCount: 0 });
+  assert.equal(store.getChat(bot, a).archived, true);
+  assert.equal(store.getChat(bot, 'nope@s.whatsapp.net'), null);
+}));
+
+test('chat-scoped searchMessages matches text and sender name with reactions', () => withStore((store) => {
+  const bot = 'whatsapp_abcdefabcdefabcdefabcd';
+  const chat = '628111@s.whatsapp.net';
+  const other = '628222@s.whatsapp.net';
+  store.upsertAccount({ botId: bot, name: 'Bot', accountJid: '628000@s.whatsapp.net', authDirectory: 'a' });
+  store.recordMessage({
+    botId: bot, chatJid: chat, id: 'm1', fromMe: false, senderId: chat, senderName: 'Alice',
+    timestamp: 1000, receivedAt: 1000, type: 'text', text: 'halo dunia', isRead: true,
+  });
+  store.recordMessage({
+    botId: bot, chatJid: chat, id: 'm2', fromMe: false, senderId: chat, senderName: 'Budi',
+    timestamp: 2000, receivedAt: 2000, type: 'text', text: 'apa kabar', isRead: true,
+  });
+  store.recordMessage({
+    botId: bot, chatJid: other, id: 'm3', fromMe: false, senderId: other, senderName: 'Alice',
+    timestamp: 3000, receivedAt: 3000, type: 'text', text: 'halo dunia', isRead: true,
+  });
+  store.setReaction(bot, chat, 'm1', chat, '👍');
+  const byText = store.searchMessages(bot, chat, 'dunia');
+  assert.deepEqual(byText.map(m => m.id), ['m1']);
+  assert.equal(byText[0].reactions[0].emoji, '👍');
+  assert.deepEqual(store.searchMessages(bot, chat, 'Budi').map(m => m.id), ['m2']);
+  assert.equal(store.searchMessages(bot, chat, 'tidak ada').length, 0);
+  // legacy global search still works
+  assert.equal(store.searchMessages(bot, 'dunia').length, 2);
+}));

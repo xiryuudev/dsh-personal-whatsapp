@@ -54,11 +54,15 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 
 | Method | Path | Body / Query |
 |---|---|---|
-| GET | `/accounts/:botId/chats?q=&limit=200` | Cari nama/JID/isi pesan |
-| GET | `/accounts/:botId/chats/:jid/messages?limit=50&before=<ms>` | Riwayat (tanpa mark-read) |
+| GET | `/accounts/:botId/chats?q=&limit=200` | Cari nama/JID/isi pesan; chat pinned diurutkan lebih dulu |
+| GET | `/accounts/:botId/chats/:jid/messages?limit=50&before=<ms>&q=` | Riwayat (tanpa mark-read); `q` = cari teks/nama pengirim di chat (`{ messages, hasMore:false, query }`) |
 | POST | `/accounts/:botId/chats/:jid/messages` | `{ "text": "...", "replyTo": "<messageId>", "format": "plain\|markdown" }` |
 | POST | `/accounts/:botId/chats/:jid/messages/:messageId/edit` | `{ "text": "..." }` — edit pesan teks milik sendiri; menyimpan versi lama + waktu edit |
 | GET | `/accounts/:botId/chats/:jid/messages/:messageId/edits` | Riwayat versi sebelum edit (`edits[]`) + metadata `editedAt`/`editCount` di `message` |
+| POST | `/accounts/:botId/chats/:jid/messages/:messageId/react` | `{ "emoji": "👍" }`; `emoji: ""` menghapus reaksi sendiri |
+| GET | `/accounts/:botId/chats/:jid/info` | Info chat: `about` (direct), `description`/`participants` (grup), `pinned`, `archived` |
+| POST | `/accounts/:botId/chats/:jid/pin` | `{ "pinned": true\|false }` — flag lokal (tidak sync ke WhatsApp) |
+| POST | `/accounts/:botId/chats/:jid/archive` | `{ "archived": true\|false }` — flag lokal (tidak sync ke WhatsApp) |
 | POST | `/accounts/:botId/chats/:jid/read` | `{ "messageIds": ["..."] }` atau `{}` = semua pesan belum dibaca di chat |
 | POST | `/accounts/:botId/chats/:jid/typing` | `{ "state": "composing" }` / `paused` |
 | DELETE | `/accounts/:botId/chats/:chatJid/messages/:messageId` | Hapus **untuk saya** (lokal, tidak revoke di WA) |
@@ -139,6 +143,21 @@ Rotasi token hanya lewat route browser yang dilindungi sesi DSH:
 `GET/POST /api/personal-whatsapp/token` (dipanggil dashboard). Route ini tidak
 memakai Bearer token.
 
+## Status (WhatsApp Status)
+
+| Method | Path | Keterangan |
+|---|---|---|
+| GET | `/accounts/:botId/statuses` | `{ groups: [{ senderId, senderName, fromMe, latestAt, items }] }`; 24 jam terakhir, grup sendiri lebih dulu |
+| POST | `/accounts/:botId/statuses` | Kirim status: `{ "text": "..." }` atau `{ "kind": "image\|video\|audio\|document", "data": "<base64/dataURL>", "mimetype": "...", "caption": "...", "recipients": ["628...@s.whatsapp.net"] }` |
+| DELETE | `/accounts/:botId/statuses/:id` | Hapus status milik sendiri |
+| POST | `/accounts/:botId/statuses/:id/view` | Tandai status dilihat (read receipt best-effort) |
+| GET | `/accounts/:botId/statuses/:id/media` | Unduh media status on-demand (binary inline, `cache-control: no-store`) |
+
+Status masuk dari `status@broadcast` disimpan di tabel `statuses` dan tidak
+membuat chat/pesan. `recipients` opsional (maks 300 JID); jika tidak diisi,
+status dikirim ke seluruh chat direct + kontak + akun sendiri. Status keluar
+dibatasi 32 MB untuk media.
+
 ## Bentuk data
 
 Pesan (`message`):
@@ -164,9 +183,14 @@ Pesan (`message`):
   "deleted": false,
   "editedAt": 1798539307000,
   "editCount": 1,
+  "reactions": [{ "senderId": "628...@s.whatsapp.net", "name": "Alice", "emoji": "👍", "fromMe": false }],
   "mentions": [{ "jid": "41936127787251@lid", "name": "Budi", "users": ["41936127787251", "628111222333"] }]
 }
 ```
+
+Status (`item` di dalam `groups[].items`): `{ id, botId, senderId, senderName,
+fromMe, timestamp, receivedAt, type, text, media, viewed }`; `media` mengikuti
+bentuk media pesan (`mimetype`, `size`, `name`, `duration`, `downloaded`, `error`).
 
 `edits[]` berisi `{ version, text, type, editedAt }` untuk setiap versi lama;
 `editedAt` pada versi lama adalah waktu versi itu diganti. Edit masuk dari

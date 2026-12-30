@@ -152,9 +152,18 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       return { chats: store.listChats(botId, { q: typeof q === 'string' ? q.trim() : '', limit: limitParam(limit, 200, 1000) }) };
     },
 
-    async messages(botId, chatJid, { limit, before } = {}) {
+    async messages(botId, chatJid, { limit, before, q = '' } = {}) {
       requireAccount(botId);
       requireChatJid(chatJid);
+      if (typeof q === 'string' && q.trim()) {
+        return {
+          messages: store.searchMessages(botId, chatJid, q, {
+            limit: limitParam(limit, 100, 200),
+          }),
+          hasMore: false,
+          query: q,
+        };
+      }
       const result = store.listMessages(botId, chatJid, {
         limit: limitParam(limit, 50, 500),
         before: optionalTimestamp(before),
@@ -217,6 +226,16 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       return manager.messageEdits(botId, chatJid, messageId);
     },
 
+    async react(botId, chatJid, messageId, payload) {
+      requireAccount(botId);
+      requireChatJid(chatJid);
+      if (typeof messageId !== 'string' || !MESSAGE_ID_PATTERN.test(messageId)) {
+        throw badRequest('messageId tidak valid');
+      }
+      if (!isRecord(payload)) throw badRequest('Body harus berupa objek JSON');
+      return manager.reactMessage(botId, chatJid, messageId, { emoji: payload.emoji });
+    },
+
     async markRead(botId, chatJid, payload = {}) {
       requireAccount(botId);
       requireChatJid(chatJid);
@@ -251,6 +270,76 @@ export function createService({ manager, store, settings, dataDir, version = '0.
         throw badRequest('messageId tidak valid');
       }
       return manager.getMediaFile(botId, chatJid, messageId);
+    },
+
+    async chatInfo(botId, jid) {
+      requireAccount(botId);
+      requireChatJid(jid);
+      return manager.getChatInfo(botId, jid);
+    },
+
+    async setPinned(botId, chatJid, payload) {
+      requireAccount(botId);
+      requireChatJid(chatJid);
+      if (!isRecord(payload)) throw badRequest('Body harus berupa objek JSON');
+      return manager.setChatPinned(botId, chatJid, payload.pinned);
+    },
+
+    async setArchived(botId, chatJid, payload) {
+      requireAccount(botId);
+      requireChatJid(chatJid);
+      if (!isRecord(payload)) throw badRequest('Body harus berupa objek JSON');
+      return manager.setChatArchived(botId, chatJid, payload.archived);
+    },
+
+    async statuses(botId) {
+      requireAccount(botId);
+      const statuses = store.listStatuses(botId);
+      const bySender = new Map();
+      for (const status of statuses) {
+        const key = status.senderId || '';
+        let group = bySender.get(key);
+        if (!group) {
+          group = {
+            senderId: status.senderId,
+            senderName: status.senderName || '',
+            fromMe: status.fromMe,
+            latestAt: status.timestamp,
+            items: [],
+          };
+          bySender.set(key, group);
+        }
+        group.items.push(status);
+        if (status.timestamp > group.latestAt) group.latestAt = status.timestamp;
+        if (status.senderName) group.senderName = status.senderName;
+        if (status.fromMe) group.fromMe = true;
+      }
+      const groups = [...bySender.values()].sort((a, b) => (Number(b.fromMe) - Number(a.fromMe)) || (b.latestAt - a.latestAt));
+      return { groups };
+    },
+
+    async sendStatus(botId, payload) {
+      requireAccount(botId);
+      if (!isRecord(payload)) throw badRequest('Body harus berupa objek JSON');
+      return manager.sendStatus(botId, payload);
+    },
+
+    async deleteStatus(botId, id) {
+      requireAccount(botId);
+      if (typeof id !== 'string' || !MESSAGE_ID_PATTERN.test(id)) throw badRequest('statusId tidak valid');
+      return manager.deleteStatus(botId, id);
+    },
+
+    async viewStatus(botId, id) {
+      requireAccount(botId);
+      if (typeof id !== 'string' || !MESSAGE_ID_PATTERN.test(id)) throw badRequest('statusId tidak valid');
+      return manager.markStatusViewed(botId, id);
+    },
+
+    async statusMediaFile(botId, id) {
+      requireAccount(botId);
+      if (typeof id !== 'string' || !MESSAGE_ID_PATTERN.test(id)) throw badRequest('statusId tidak valid');
+      return manager.getStatusMediaFile(botId, id);
     },
 
     async refreshContacts(botId) {
@@ -371,11 +460,20 @@ export function createService({ manager, store, settings, dataDir, version = '0.
           'POST /accounts/:botId/reconnect',
           'DELETE /accounts/:botId',
           'GET /accounts/:botId/chats?q=&limit=',
-          'GET /accounts/:botId/chats/:jid/messages?limit=&before=',
+          'GET /accounts/:botId/chats/:jid/messages?limit=&before=&q=',
           'POST /accounts/:botId/chats/:jid/messages {text,replyTo?,format?}',
           'POST /accounts/:botId/chats/:jid/messages/:messageId/edit {text}',
           'GET /accounts/:botId/chats/:jid/messages/:messageId/edits',
+          'POST /accounts/:botId/chats/:jid/messages/:messageId/react {emoji}',
+          'GET /accounts/:botId/chats/:jid/info',
+          'POST /accounts/:botId/chats/:jid/pin {pinned}',
+          'POST /accounts/:botId/chats/:jid/archive {archived}',
           'POST /accounts/:botId/chats/:jid/media {kind,data,mimetype?,fileName?,caption?,replyTo?,ptt?}',
+          'GET /accounts/:botId/statuses',
+          'POST /accounts/:botId/statuses {text,kind?,data?,mimetype?,caption?,recipients?}',
+          'DELETE /accounts/:botId/statuses/:id',
+          'POST /accounts/:botId/statuses/:id/view',
+          'GET /accounts/:botId/statuses/:id/media',
           'POST /accounts/:botId/chats/:jid/read {messageIds?}',
           'POST /accounts/:botId/chats/:jid/typing {state}',
           'GET /accounts/:botId/chats/:jid/export?format=json|txt',

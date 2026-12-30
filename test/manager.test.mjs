@@ -42,6 +42,7 @@ function makeSessionFactory(identity, onCreate, profiles = {}) {
       resyncAppState: async (collections, initial) => { state.calls.push({ type: 'resync', collections, initial }); },
       groupFetchAllParticipating: async () => ({}),
       groupMetadata: async jid => ({ id: jid, subject: 'Grup', desc: '', participants: [{ id: '1' }] }),
+      fetchStatus: async jid => [{ id: jid, status: { status: 'Halo status', setAt: new Date() } }],
     };
     const session = {
       socket,
@@ -373,6 +374,215 @@ test('provisioning emits QR and registers a new account on link', async () => {
       const cancelled = await manager.cancelProvision(second.attemptId);
       assert.equal(cancelled.status, 'cancelled');
       assert.equal(sessions[2].state.closed, true);
+    } finally {
+      await manager.close();
+    }
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('manager handles reactions, statuses, chat flags and chat info', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'dpwa-features-'));
+  const dataDir = join(root, 'data');
+  const store = new Store(join(dataDir, 'store.sqlite'));
+  const configStore = new WhatsappConfigStore(join(dataDir, 'config.json'));
+  const accountJid = '628000000001@s.whatsapp.net';
+  const botId = deriveWhatsappBotId(accountJid);
+  const chatJid = '628111111111@s.whatsapp.net';
+  const senderJid = '628222222222@s.whatsapp.net';
+  const groupJid = '120363000000000099@g.us';
+  let downloadCalls = 0;
+  try {
+    await configStore.load();
+    await configStore.save({
+      botId, accountJid, authDirectory: '11111111-1111-4111-8111-111111111111',
+      name: 'Test Bot', createdAt: new Date().toISOString(), connectedAt: null,
+    });
+    const sessions = [];
+    const manager = new WhatsappManager({
+      dataDir, store, configStore, logger: silentLogger,
+      downloadMedia: async () => { downloadCalls += 1; return Buffer.from('STATUSIMG'); },
+      createSession: async (opts) => {
+        const session = makeSessionFactory({ accountJid, name: 'Test Bot' }, s => s.resolveReady())(opts);
+        sessions.push(session);
+        return session;
+      },
+    });
+    try {
+      await manager.start();
+      await tick();
+      const socketState = sessions[0].state;
+      sessions[0].state.opts.onMessage({
+        key: { remoteJid: chatJid, fromMe: false, id: 'M1' },
+        message: { conversation: 'halo' }, messageTimestamp: nowSec, pushName: 'Alice', status: 1,
+      });
+      store.upsertContact(botId, chatJid, { name: 'Alice' });
+
+      // incoming messages.reaction event stores Alice's reaction
+      assert.equal(typeof socketState.handlers['messages.reaction'], 'function');
+      socketState.handlers['messages.reaction']([{
+        key: { remoteJid: chatJid, id: 'M1' },
+        reaction: { text: '👍', key: { remoteJid: chatJid, fromMe: false, participant: chatJid, id: 'REACT1' } },
+      }]);
+      let message = store.getMessage(botId, chatJid, 'M1');
+      assert.deepEqual(message.reactions, [{ senderId: chatJid, name: 'Alice', emoji: '👍', fromMe: false }]);
+
+      // reactMessage sends { react: { text, key } } and stores own reaction
+      const reacted = await manager.reactMessage(botId, chatJid, 'M1', { emoji: '❤️' });
+      const reactCall = socketState.calls.filter(call => call.type === 'send').at(-1);
+      assert.equal(reactCall.jid, chatJid);
+      assert.deepEqual(reactCall.content, {
+        react: { text: '❤️', key: { remoteJid: chatJid, fromMe: false, id: 'M1' } },
+      });
+      assert.deepEqual(reacted.message.reactions.map(r => [r.senderId, r.emoji, r.fromMe]), [
+        [chatJid, '👍', false], [accountJid, '❤️', true],
+      ]);
+      await manager.reactMessage(botId, chatJid, 'M1', { emoji: '' });
+      message = store.getMessage(botId, chatJid, 'M1');
+      assert.deepEqual(message.reactions.map(r => r.senderId), [chatJid]);
+      await assert.rejects(() => manager.reactMessage(botId, chatJid, 'M1', { emoji: 'x'.repeat(33) }),
+        error => error.status === 400 && error.code === 'invalid-emoji');
+
+      // incoming and history statuses are stored without creating chats/messages
+      sessions[0].state.opts.onMessage({
+        key: { remoteJid: 'status@broadcast', fromMe: false, id: 'ST1', participant: senderJid },
+        message: { conversation: 'Status pagi' }, messageTimestamp: nowSec, pushName: 'Budi', status: 1,
+      });
+      assert.equal(store.getMessageRow(botId, 'status@broadcast', 'ST1'), undefined);
+      assert.equal(store.listChats(botId).some(chat => chat.jid === 'status@broadcast'), false);
+      let statuses = store.listStatuses(botId);
+      assert.equal(statuses.length, 1);
+      assert.equal(statuses[0].id, 'ST1');
+      assert.equal(statuses[0].senderId, senderJid);
+      assert.equal(statuses[0].senderName, 'Budi');
+      assert.equal(statuses[0].text, 'Status pagi');
+      assert.equal(store.resolveName(botId, senderJid), 'Budi');
+      socketState.handlers['messaging-history.set']({
+        syncType: 'RECENT', contacts: [], chats: [],
+        messages: [{
+          key: { remoteJid: 'status@broadcast', fromMe: false, id: 'ST2', participant: senderJid },
+          message: { conversation: 'Status riwayat' }, messageTimestamp: nowSec - 10, status: 1,
+        }],
+      });
+      assert.equal(store.listStatuses(botId).length, 2);
+      assert.equal(store.getMessageRow(botId, 'status@broadcast', 'ST2'), undefined);
+
+      // sendStatus text
+      const sentStatus = await manager.sendStatus(botId, { text: 'Status saya' });
+      const statusSendCall = socketState.calls.filter(call => call.type === 'send').at(-1);
+      assert.equal(statusSendCall.jid, 'status@broadcast');
+      assert.deepEqual(statusSendCall.content, { text: 'Status saya' });
+      assert.equal(statusSendCall.options.statusJidList.includes(accountJid), true);
+      assert.equal(statusSendCall.options.statusJidList.includes(chatJid), true);
+      assert.equal(statusSendCall.options.backgroundColor, '#0b1e3f');
+      assert.equal(statusSendCall.options.font, 2);
+      assert.equal(sentStatus.fromMe, true);
+      assert.equal(sentStatus.senderId, accountJid);
+      assert.equal(sentStatus.type, 'text');
+      assert.equal(sentStatus.text, 'Status saya');
+      assert.equal(sentStatus.viewed, false);
+      assert.ok(store.getStatusRow(botId, sentStatus.id));
+
+      // sendStatus image validates and sends media content
+      const imageStatus = await manager.sendStatus(botId, {
+        kind: 'image', data: Buffer.from('IMG').toString('base64'), mimetype: 'image/png', caption: 'cap',
+      });
+      const imageSendCall = socketState.calls.filter(call => call.type === 'send').at(-1);
+      assert.equal(imageSendCall.jid, 'status@broadcast');
+      assert.equal(Buffer.isBuffer(imageSendCall.content.image), true);
+      assert.equal(imageSendCall.content.mimetype, 'image/png');
+      assert.equal(imageSendCall.content.caption, 'cap');
+      assert.equal(imageSendCall.options.mediaUploadTimeoutMs, 120000);
+      assert.equal(imageStatus.type, 'image');
+      assert.equal(imageStatus.media.mimetype, 'image/png');
+      assert.equal(imageStatus.text, 'cap');
+      await assert.rejects(() => manager.sendStatus(botId, { kind: 'sticker', data: 'AAAA' }),
+        error => error.status === 400);
+      await assert.rejects(() => manager.sendStatus(botId, { text: '  ' }),
+        error => error.status === 400);
+
+      // markStatusViewed updates local flag and sends read receipt best-effort
+      const viewed = await manager.markStatusViewed(botId, 'ST1');
+      assert.equal(viewed.viewed, true);
+      const readCall = socketState.calls.filter(call => call.type === 'read').at(-1);
+      assert.equal(readCall.keys[0].remoteJid, 'status@broadcast');
+      assert.equal(readCall.keys[0].id, 'ST1');
+      assert.equal(readCall.keys[0].participant, senderJid);
+      assert.equal(readCall.keys[0].fromMe, false);
+
+      // status media download is cached under media/<botId>/status
+      store.recordStatus({
+        botId, id: 'STIMG', senderId: senderJid, senderName: 'Budi', fromMe: false,
+        timestamp: Date.now() - 1000, receivedAt: Date.now(), type: 'image', text: '',
+        mediaMimetype: 'image/jpeg', mediaSize: 5,
+        raw: JSON.stringify({
+          key: { remoteJid: 'status@broadcast', fromMe: false, id: 'STIMG', participant: senderJid },
+          message: { imageMessage: { mimetype: 'image/jpeg', url: 'https://mmg.whatsapp.net/st' } },
+          messageTimestamp: nowSec,
+        }),
+      });
+      const file = await manager.getStatusMediaFile(botId, 'STIMG');
+      assert.equal(file.mimetype, 'image/jpeg');
+      assert.equal(readFileSync(file.path, 'utf8'), 'STATUSIMG');
+      assert.ok(file.path.includes(`${join('media', botId, 'status')}`));
+      assert.equal(store.getStatusRow(botId, 'STIMG').media_downloaded, 1);
+      await manager.getStatusMediaFile(botId, 'STIMG');
+      assert.equal(downloadCalls, 1);
+      await assert.rejects(() => manager.getStatusMediaFile(botId, 'ST1'),
+        error => error.status === 400);
+
+      // deleteStatus removes own status and rejects others
+      const deleted = await manager.deleteStatus(botId, sentStatus.id);
+      assert.equal(deleted.deleted, true);
+      const deleteCall = socketState.calls.filter(call => call.type === 'send').at(-1);
+      assert.equal(deleteCall.jid, 'status@broadcast');
+      assert.equal(deleteCall.content.delete.remoteJid, 'status@broadcast');
+      assert.equal(deleteCall.content.delete.fromMe, true);
+      assert.equal(deleteCall.content.delete.id, sentStatus.id);
+      assert.equal(store.getStatusRow(botId, sentStatus.id), undefined);
+      await assert.rejects(() => manager.deleteStatus(botId, 'ST1'),
+        error => error.status === 400 && error.code === 'not-own-status');
+
+      // local pin/archive flags
+      const pinned = manager.setChatPinned(botId, chatJid, true);
+      assert.equal(pinned.chat.pinned, true);
+      assert.equal(pinned.chat.jid, chatJid);
+      assert.equal(pinned.chat.name, 'Alice');
+      const archived = manager.setChatArchived(botId, chatJid, true);
+      assert.equal(archived.chat.pinned, true);
+      assert.equal(archived.chat.archived, true);
+      await assert.rejects(async () => manager.setChatPinned(botId, chatJid, 'yes'),
+        error => error.status === 400);
+      await assert.rejects(async () => manager.setChatPinned(botId, '628999999999@s.whatsapp.net', true),
+        error => error.status === 404);
+      // WhatsApp metadata must not override local flags
+      socketState.handlers['chats.upsert']([{ id: chatJid, name: 'Alice', pinned: false, archived: false }]);
+      assert.equal(store.getChat(botId, chatJid).pinned, true);
+      assert.equal(store.getChat(botId, chatJid).archived, true);
+
+      // chat info: direct about from fetchStatus, group from groupMetadata
+      const info = await manager.getChatInfo(botId, chatJid);
+      assert.equal(info.kind, 'direct');
+      assert.equal(info.jid, chatJid);
+      assert.equal(info.name, 'Alice');
+      assert.equal(info.number, '628111111111');
+      assert.equal(info.about, 'Halo status');
+      assert.equal(info.pinned, true);
+      assert.equal(info.archived, true);
+      assert.deepEqual(info.participants, []);
+      store.recordMessage({
+        botId, chatJid: groupJid, chatKind: 'group', id: 'G1', fromMe: false, senderId: senderJid,
+        senderName: 'Budi', timestamp: nowSec * 1000, receivedAt: nowSec * 1000, type: 'text', text: 'grup',
+      });
+      store.upsertContact(botId, senderJid, { notifyName: 'Budi' });
+      const groupInfo = await manager.getChatInfo(botId, groupJid);
+      assert.equal(groupInfo.kind, 'group');
+      assert.equal(groupInfo.number, null);
+      assert.equal(groupInfo.participants.length, 1);
+      assert.equal(groupInfo.participants[0].jid, '1');
+      assert.equal(groupInfo.size, 1);
     } finally {
       await manager.close();
     }

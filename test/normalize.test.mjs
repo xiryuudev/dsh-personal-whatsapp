@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  extensionForMime, normalizeMessage, quotedForRow, splitMessageText,
+  extensionForMime, normalizeMessage, normalizeStatus, quotedForRow, splitMessageText,
 } from '../plugin-src/host/normalize.mjs';
 import { markdownToWhatsapp } from '../src/channels/whatsapp/whatsapp-markdown.mjs';
 
@@ -156,4 +156,46 @@ test('markdownToWhatsapp converts common markdown', () => {
   assert.equal(markdownToWhatsapp('**tebal** dan *miring*'), '*tebal* dan _miring_');
   assert.equal(extensionForMime('image/jpeg', ''), '.jpg');
   assert.equal(extensionForMime('application/octet-stream', 'laporan.pdf'), '.pdf');
+});
+
+test('normalizeStatus maps status broadcast fields and ignores normal messages', () => {
+  const status = normalizeStatus({
+    key: { remoteJid: 'status@broadcast', fromMe: false, id: 'ST1', participant: '628222@lid' },
+    message: { imageMessage: { mimetype: 'image/jpeg', caption: 'foto status', fileLength: '99', url: 'https://mmg.whatsapp.net/st' } },
+    messageTimestamp: nowSec,
+    pushName: 'Budi',
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(status.id, 'ST1');
+  assert.equal(status.senderId, '628222@lid');
+  assert.equal(status.senderName, 'Budi');
+  assert.equal(status.fromMe, false);
+  assert.equal(status.type, 'image');
+  assert.equal(status.text, 'foto status');
+  assert.equal(status.mediaMimetype, 'image/jpeg');
+  assert.equal(status.mediaSize, 99);
+  assert.equal(status.mediaError, null);
+  assert.equal(status.viewed, 0);
+  assert.equal(JSON.parse(status.raw).key.id, 'ST1');
+
+  const own = normalizeStatus({
+    key: { remoteJid: 'status@broadcast', fromMe: true, id: 'ST2' },
+    message: { conversation: 'status saya' },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(own.fromMe, true);
+  assert.equal(own.senderId, '628000@s.whatsapp.net');
+  assert.equal(own.type, 'text');
+
+  const unavailable = normalizeStatus({
+    key: { remoteJid: 'status@broadcast', fromMe: false, id: 'ST3', participant: '628222@s.whatsapp.net' },
+    message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 5, viewOnce: true } },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(unavailable.mediaError, 'media-unavailable');
+
+  assert.equal(normalizeStatus({
+    key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'N1' },
+    message: { conversation: 'biasa' },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' }), null);
 });

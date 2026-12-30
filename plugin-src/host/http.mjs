@@ -209,6 +209,7 @@ export function createV1Handler({ service, settings, logger = console }) {
             jsonResponse(res, 200, await service.messages(botId, chatJid, {
               limit: q.get('limit'),
               before: q.get('before'),
+              q: q.get('q') ?? '',
             }));
             return;
           }
@@ -232,6 +233,29 @@ export function createV1Handler({ service, settings, logger = console }) {
         if (seg[4] === 'messages' && seg.length === 7 && seg[6] === 'edits') {
           if (method !== 'GET') return methodNotAllowed(res, 'GET');
           jsonResponse(res, 200, await service.messageEdits(botId, chatJid, seg[5]));
+          return;
+        }
+        if (seg[4] === 'messages' && seg.length === 7 && seg[6] === 'react') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const payload = await readJson(req);
+          jsonResponse(res, 200, await service.react(botId, chatJid, seg[5], payload));
+          return;
+        }
+        if (seg[4] === 'info' && seg.length === 5) {
+          if (method !== 'GET') return methodNotAllowed(res, 'GET');
+          jsonResponse(res, 200, await service.chatInfo(botId, chatJid));
+          return;
+        }
+        if (seg[4] === 'pin' && seg.length === 5) {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const payload = await readJson(req);
+          jsonResponse(res, 200, await service.setPinned(botId, chatJid, payload));
+          return;
+        }
+        if (seg[4] === 'archive' && seg.length === 5) {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const payload = await readJson(req);
+          jsonResponse(res, 200, await service.setArchived(botId, chatJid, payload));
           return;
         }
         if (seg[4] === 'media' && seg.length === 5) {
@@ -264,6 +288,54 @@ export function createV1Handler({ service, settings, logger = console }) {
             'cache-control': 'no-store',
           });
           res.end(body);
+          return;
+        }
+        throw new AppError(404, 'not-found', 'Endpoint tidak ditemukan');
+      }
+
+      if (seg[2] === 'statuses') {
+        if (seg.length === 3) {
+          if (method === 'GET') {
+            jsonResponse(res, 200, await service.statuses(botId));
+            return;
+          }
+          if (method === 'POST') {
+            const payload = await readJson(req, MAX_MEDIA_BODY_BYTES);
+            jsonResponse(res, 200, await service.sendStatus(botId, payload));
+            return;
+          }
+          return methodNotAllowed(res, 'GET, POST');
+        }
+        if (seg.length === 4) {
+          if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE');
+          jsonResponse(res, 200, await service.deleteStatus(botId, seg[3]));
+          return;
+        }
+        if (seg.length === 5 && seg[4] === 'view') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          await readBody(req, MAX_JSON_BYTES);
+          jsonResponse(res, 200, await service.viewStatus(botId, seg[3]));
+          return;
+        }
+        if (seg.length === 5 && seg[4] === 'media') {
+          if (method !== 'GET' && method !== 'HEAD') return methodNotAllowed(res, 'GET, HEAD');
+          const file = await service.statusMediaFile(botId, seg[3]);
+          res.writeHead(200, {
+            'content-type': file.mimetype,
+            'content-length': String(file.size),
+            'content-disposition': contentDisposition(file.name, true),
+            'cache-control': 'private, no-store',
+            'x-content-type-options': 'nosniff',
+          });
+          if (method === 'HEAD') {
+            res.end();
+            return;
+          }
+          try {
+            await pipeline(createReadStream(file.path), res);
+          } catch (cause) {
+            if (!res.destroyed) res.destroy(cause);
+          }
           return;
         }
         throw new AppError(404, 'not-found', 'Endpoint tidak ditemukan');
