@@ -1016,6 +1016,7 @@ export class WhatsappManager {
         replyToId: fallback.replyTo ?? null,
         replyToSender: null,
         replyToText: null,
+        mentions: Array.isArray(fallback.mentions) && fallback.mentions.length > 0 ? fallback.mentions : [],
         raw: result ? JSON.stringify(result) : null,
         isRead: true,
         imported: false,
@@ -1032,6 +1033,7 @@ export class WhatsappManager {
     if (fallback.duration !== undefined) row.mediaDuration = fallback.duration;
     if (fallback.ptt !== undefined) row.mediaPtt = fallback.ptt === true;
     if (fallback.replyTo) row.replyToId = fallback.replyTo;
+    if (Array.isArray(fallback.mentions) && fallback.mentions.length > 0) row.mentions = fallback.mentions;
     if (fallback.mediaPath) {
       row.mediaPath = fallback.mediaPath;
       row.mediaDownloaded = true;
@@ -1041,11 +1043,16 @@ export class WhatsappManager {
     return this.#store.getMessage(botId, chatJid, row.id);
   }
 
-  async sendText(botId, chatJid, { text, replyTo = null, format = 'plain' } = {}) {
+  async sendText(botId, chatJid, { text, replyTo = null, format = 'plain', mentions = null } = {}) {
     if (typeof text !== 'string' || !text.trim()) throw badRequest('Teks pesan tidak boleh kosong', 'empty-text');
     if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
     chatJid = this.#store.canonicalChatJid(botId, chatJid);
     if (format !== 'plain' && format !== 'markdown') throw badRequest('format harus plain atau markdown');
+    let mentionJids = [];
+    if (mentions !== null && mentions !== undefined) {
+      if (!Array.isArray(mentions)) throw badRequest('mentions harus berupa array jid');
+      mentionJids = [...new Set(mentions.filter(jid => typeof jid === 'string' && JID_PATTERN.test(jid)))].slice(0, 50);
+    }
     const { rt, sock } = this.#requireConnected(botId);
     const quoted = this.#quoteFor(botId, chatJid, replyTo);
     const prepared = format === 'markdown' ? markdownToWhatsapp(text) : text;
@@ -1053,12 +1060,14 @@ export class WhatsappManager {
     const messages = [];
     for (const [index, chunk] of chunks.entries()) {
       const options = index === 0 && quoted ? { quoted } : {};
-      const pending = sock.sendMessage(chatJid, { text: chunk }, options);
+      const content = { text: chunk, ...(index === 0 && mentionJids.length > 0 ? { mentions: mentionJids } : {}) };
+      const pending = sock.sendMessage(chatJid, content, options);
       const result = await withTimeout(pending, SEND_TIMEOUT_MS, 'Pengiriman pesan ke WhatsApp timeout');
       const stored = await this.#storeSent(botId, rt, chatJid, result, {
         type: 'text',
         text: chunk,
         ...(index === 0 && replyTo ? { replyTo } : {}),
+        ...(index === 0 && mentionJids.length > 0 ? { mentions: mentionJids } : {}),
       });
       if (stored) messages.push(stored);
     }
@@ -1592,10 +1601,20 @@ export class WhatsappManager {
             jid: meta.id,
             subject: meta.subject ?? jid,
             description: meta.desc ?? '',
-            participants: (meta.participants ?? []).map(participant => ({
-              jid: participant.id,
-              admin: participant.admin ?? null,
-            })),
+            participants: (meta.participants ?? []).map((participant) => {
+              const phoneNumber = participant.phoneNumber ?? null;
+              const lid = participant.lid ?? null;
+              const name = this.#store.resolveName(botId, phoneNumber || participant.id)
+                || (lid ? this.#store.resolveName(botId, lid) : '')
+                || '';
+              return {
+                jid: participant.id,
+                phoneNumber,
+                lid,
+                name,
+                admin: participant.admin ?? null,
+              };
+            }),
             owner: meta.owner ?? null,
             size: Array.isArray(meta.participants) ? meta.participants.length : 0,
           };

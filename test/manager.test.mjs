@@ -138,6 +138,12 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
       const sendCall = sessions[0].state.calls.find(call => call.type === 'send');
       assert.deepEqual(sendCall.content, { text: 'balas' });
       assert.equal(sendCall.options.quoted.key.id, 'IN1');
+      // send text with mentions
+      const mentioned = await manager.sendText(botId, chatJid, { text: 'hai @628111111111', mentions: ['628111111111@s.whatsapp.net', 'bad jid', '628111111111@s.whatsapp.net'] });
+      assert.equal(mentioned.messages.length, 1);
+      const mentionCall = sessions[0].state.calls.filter(call => call.type === 'send').at(-1);
+      assert.deepEqual(mentionCall.content, { text: 'hai @628111111111', mentions: ['628111111111@s.whatsapp.net'] });
+      assert.deepEqual(mentioned.messages[0].mentions, [{ jid: '628111111111@s.whatsapp.net', name: 'Alice', users: ['628111111111'] }]);
       assert.equal(store.listChats(botId)[0].unreadCount, 1);
 
       // send media caches file

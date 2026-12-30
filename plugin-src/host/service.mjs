@@ -166,8 +166,8 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       requireAccount(botId);
       requireChatJid(chatJid);
       if (!isRecord(payload)) throw badRequest('Body harus berupa objek JSON');
-      const { text, replyTo = null, format = 'plain' } = payload;
-      return manager.sendText(botId, chatJid, { text, replyTo, format });
+      const { text, replyTo = null, format = 'plain', mentions = null } = payload;
+      return manager.sendText(botId, chatJid, { text, replyTo, format, mentions });
     },
 
     async sendMedia(botId, chatJid, payload) {

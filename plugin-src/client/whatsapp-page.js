@@ -527,6 +527,9 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const [unreadDividerId, setUnreadDividerId] = useState(null);
   const [unreadCountAtOpen, setUnreadCountAtOpen] = useState(0);
   const [showScrollDown, setShowScrollDown] = useState(false);
+  const [mentionCandidates, setMentionCandidates] = useState([]);
+  const [mentionState, setMentionState] = useState(null);
+  const [pendingMentions, setPendingMentions] = useState([]);
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickQuery, setQuickQuery] = useState('');
   const [quickChats, setQuickChats] = useState([]);
@@ -581,6 +584,9 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     setHistoryOpenId(null);
     setHistoryMap({});
     setChats([]);
+    setMentionState(null);
+    setMentionCandidates([]);
+    setPendingMentions([]);
   }, [account?.botId]);
 
   const openChat = useCallback(async (chat) => {
@@ -605,6 +611,8 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     setEditingId(null);
     setEditDraft('');
     setHistoryOpenId(null);
+    setMentionState(null);
+    setPendingMentions([]);
   }, []);
 
   const openQuickSwitch = useCallback(async () => {
@@ -675,6 +683,44 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   }, [openRequest?.nonce, account?.botId]);
 
   const selectedJid = selected?.jid ?? null;
+  const selectedKind = selected?.kind ?? (selectedJid?.endsWith('@g.us') ? 'group' : 'direct');
+
+  useEffect(() => {
+    if (!account || !selectedJid) { setMentionCandidates([]); return undefined; }
+    let cancelled = false;
+    (async () => {
+      try {
+        if (selectedKind === 'group') {
+          const info = await api.request(`/accounts/${account.botId}/groups/${encodeURIComponent(selectedJid)}`);
+          if (cancelled) return;
+          const list = (info.participants || []).map((participant) => {
+            const jid = participant.jid;
+            const digits = String(jid || '').split('@')[0];
+            return {
+              jid,
+              name: participant.name || participant.phoneNumber || digits,
+              digits,
+            };
+          }).filter(item => item.jid);
+          setMentionCandidates(list);
+        } else {
+          const result = await api.request(`/accounts/${account.botId}/contacts?limit=500`);
+          if (cancelled) return;
+          const list = (result.contacts || [])
+            .filter(entry => entry.kind !== 'group')
+            .map(entry => ({
+              jid: entry.jid,
+              name: entry.name || entry.jid,
+              digits: String(entry.jid || '').split('@')[0],
+            }));
+          setMentionCandidates(list);
+        }
+      } catch {
+        if (!cancelled) setMentionCandidates([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [account?.botId, selectedJid, selectedKind, selected?.nonce]);
 
   const loadLatest = useCallback(async (silent = true) => {
     if (!account || !selectedJid) return;
@@ -778,6 +824,50 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   useEffect(() => () => {
     if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
   }, []);
+
+  const mentionQueryList = useMemo(() => {
+    if (!mentionState) return [];
+    const query = mentionState.query.trim().toLowerCase();
+    const seen = new Set();
+    const items = [];
+    for (const candidate of mentionCandidates) {
+      if (!candidate?.jid || seen.has(candidate.jid)) continue;
+      const haystack = `${candidate.name} ${candidate.digits} ${candidate.jid}`.toLowerCase();
+      if (query && !haystack.includes(query)) continue;
+      seen.add(candidate.jid);
+      items.push(candidate);
+      if (items.length >= 8) break;
+    }
+    return items;
+  }, [mentionState, mentionCandidates]);
+
+  const detectMention = useCallback((value, cursor) => {
+    const before = value.slice(0, cursor);
+    const match = /(?:^|\s)@([^\s@]{0,40})$/.exec(before);
+    if (!match) { setMentionState(null); return; }
+    const start = cursor - match[1].length - 1;
+    setMentionState({ start, end: cursor, query: match[1], activeIndex: 0 });
+  }, []);
+
+  const insertMention = useCallback((candidate) => {
+    if (!candidate || !mentionState) return;
+    const el = composerRef.current;
+    const value = draft;
+    const before = value.slice(0, mentionState.start);
+    const after = value.slice(mentionState.end);
+    const token = `@${candidate.digits} `;
+    const nextValue = `${before}${token}${after}`;
+    setDraft(nextValue);
+    setPendingMentions(previous => previous.includes(candidate.jid) ? previous : [...previous, candidate.jid]);
+    setMentionState(null);
+    if (el) {
+      const pos = before.length + token.length;
+      requestAnimationFrame(() => {
+        el.focus();
+        try { el.setSelectionRange(pos, pos); } catch { /* ignore */ }
+      });
+    }
+  }, [draft, mentionState]);
 
   const notifyTyping = useCallback((composing) => {
     if (!account || !selectedJid || !account.connected) return;
@@ -890,14 +980,17 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
           },
         });
       } else {
+        const activeMentions = pendingMentions.filter(jid => text.includes(`@${String(jid).split('@')[0]}`));
         await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages`, {
           method: 'POST',
-          body: { text, replyTo: replyTo?.id ?? null },
+          body: { text, replyTo: replyTo?.id ?? null, mentions: activeMentions.length > 0 ? activeMentions : null },
         });
       }
       setDraft('');
       setPendingFile(null);
       setReplyTo(null);
+      setMentionState(null);
+      setPendingMentions([]);
       nearBottomRef.current = true;
       await loadLatest(false);
       void loadChats(true);
@@ -909,7 +1002,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     } finally {
       setSending(false);
     }
-  }, [account?.botId, selectedJid, sending, draft, pendingFile, replyTo, loadLatest, loadChats, onToast, t]);
+  }, [account?.botId, selectedJid, sending, draft, pendingFile, replyTo, pendingMentions, loadLatest, loadChats, onToast, t]);
 
   const deleteMessage = useCallback(async (message) => {
     if (!account || !selectedJid) return;
@@ -1225,6 +1318,18 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
                 onChange: event => setPendingFile(previous => ({ ...previous, ptt: event.target.checked })),
               }), ` ${t('chat.voiceNote')}`) : null,
             h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => setPendingFile(null) }, t('common.cancel'))) : null,
+          mentionState && mentionQueryList.length > 0 ? h('div', { className: 'dpwa-mention-popup', role: 'listbox', 'aria-label': t('chat.mentions') },
+            mentionQueryList.map((candidate, index) => h('button', {
+              key: candidate.jid,
+              type: 'button',
+              role: 'option',
+              'aria-selected': index === (mentionState.activeIndex || 0),
+              className: cx('dpwa-mention-item', index === (mentionState.activeIndex || 0) && 'is-active'),
+              onMouseEnter: () => setMentionState(previous => previous ? { ...previous, activeIndex: index } : previous),
+              onMouseDown: (event) => { event.preventDefault(); insertMention(candidate); },
+            },
+            h('span', { className: 'dpwa-mention-name' }, candidate.name),
+            h('span', { className: 'dpwa-mention-digits' }, `@${candidate.digits}`)))) : null,
           h('div', { className: 'dpwa-composer-row' },
             h('input', { type: 'file', ref: fileInputRef, style: { display: 'none' }, onChange: handleFile }),
             h('button', {
@@ -1240,11 +1345,40 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
               'aria-label': t('chat.placeholder'),
               disabled: !connected || sending,
               onChange: (event) => {
-                setDraft(event.target.value);
-                notifyTyping(event.target.value.length > 0);
+                const value = event.target.value;
+                setDraft(value);
+                notifyTyping(value.length > 0);
+                detectMention(value, event.target.selectionStart ?? value.length);
               },
+              onClick: (event) => detectMention(draft, event.target.selectionStart ?? draft.length),
               onPaste: handlePaste,
               onKeyDown: (event) => {
+                if (mentionState) {
+                  const list = mentionQueryList;
+                  if (event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    if (list.length) setMentionState(previous => previous ? { ...previous, activeIndex: (previous.activeIndex + 1) % list.length } : previous);
+                    return;
+                  }
+                  if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    if (list.length) setMentionState(previous => previous ? { ...previous, activeIndex: (previous.activeIndex - 1 + list.length) % list.length } : previous);
+                    return;
+                  }
+                  if (event.key === 'Enter' || event.key === 'Tab') {
+                    if (list.length) {
+                      event.preventDefault();
+                      insertMention(list[Math.min(mentionState.activeIndex || 0, list.length - 1)]);
+                      return;
+                    }
+                    if (event.key === 'Tab') { event.preventDefault(); return; }
+                  }
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    setMentionState(null);
+                    return;
+                  }
+                }
                 if (event.key === 'Enter' && !event.shiftKey) {
                   event.preventDefault();
                   void send();

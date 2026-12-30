@@ -272,6 +272,11 @@ const CSS = String.raw`
 .dpwa-quick-sub { max-width: 100%; font-size: 11px; color: var(--dsw-alias-label-tertiary, #8f959e); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dpwa-quick-empty { padding: 18px; text-align: center; font-size: 12px; color: var(--dsw-alias-label-tertiary, #8f959e); }
 .dpwa-quick-hint { padding: 7px 12px; border-top: 1px solid var(--dsw-alias-border-l2, #e5e7eb); font-size: 11px; color: var(--dsw-alias-label-tertiary, #8f959e); }
+.dpwa-mention-popup { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; border: 1px solid var(--dsw-alias-border-l2, #e5e7eb); border-radius: 10px; background: var(--dsw-alias-bg-layer-1, #fff); padding: 4px; box-shadow: 0 6px 18px rgb(0 0 0 / 12%); }
+.dpwa-mention-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 7px 9px; border: 0; border-radius: 7px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.dpwa-mention-item.is-active, .dpwa-mention-item:hover { background: var(--dsw-alias-interactive-bg-hover, #f2f3f5); }
+.dpwa-mention-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dpwa-mention-digits { font-size: 11px; color: var(--dsw-alias-label-tertiary, #8f959e); flex: 0 0 auto; }
 
 @media (max-width: 860px) {
   .dpwa-chats { grid-template-columns: 1fr; }
