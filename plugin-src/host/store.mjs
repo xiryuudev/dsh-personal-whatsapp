@@ -195,6 +195,7 @@ export function messageFromRow(row) {
       senderId: row.reply_to_sender ?? null,
       senderName: null,
       text: row.reply_to_text ?? '',
+      isStatus: rawReplyIsStatus(row.raw),
     } : null,
     imported: row.imported === 1,
     isRead: row.is_read === 1,
@@ -270,6 +271,24 @@ function rawMediaPayload(rawText) {
     if (content[key] && typeof content[key] === 'object') return content[key];
   }
   return null;
+}
+
+function rawReplyIsStatus(rawText) {
+  if (!rawText) return false;
+  let raw;
+  try { raw = JSON.parse(rawText); } catch { return false; }
+  let content = raw?.message;
+  for (let depth = 0; depth < 5 && content && typeof content === 'object'; depth += 1) {
+    const wrapper = RAW_WRAPPERS.find(key => content[key]?.message);
+    if (!wrapper) break;
+    content = content[wrapper].message;
+  }
+  if (!content || typeof content !== 'object') return false;
+  for (const key of Object.keys(content)) {
+    const context = content[key]?.contextInfo;
+    if (context?.remoteJid === 'status@broadcast') return true;
+  }
+  return false;
 }
 
 function rawMentions(rawText) {

@@ -1206,10 +1206,7 @@ export class WhatsappManager {
     if (!raw?.message) throw badRequest('Status tidak bisa dibalas', 'status-unavailable');
     const sender = row.sender_id || raw?.key?.participant || raw?.key?.participantAlt || raw?.participant || '';
     if (!sender) throw badRequest('Pengirim status tidak diketahui', 'status-sender-missing');
-    let chatJid = this.#store.canonicalChatJid(botId, sender);
-    if (chatJid.endsWith('@lid')) {
-      chatJid = this.#store.resolveMappedJid(botId, chatJid) || chatJid;
-    }
+    const chatJid = this.#store.canonicalChatJid(botId, sender);
     if (!JID_PATTERN.test(chatJid)) throw badRequest('Pengirim status tidak valid', 'invalid-target');
     const quoted = {
       key: {

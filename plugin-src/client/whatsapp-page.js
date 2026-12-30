@@ -443,22 +443,6 @@ function MessageMedia({ t, accountId, message, onToast, onOpenMedia }) {
       !unavailable ? h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: download }, t('common.download')) : null));
 }
 
-function CornerFlourish({ className }) {
-  return h('svg', {
-    className: cx('dpwa-flourish', className), viewBox: '0 0 140 140', fill: 'none',
-    'aria-hidden': true, focusable: false,
-  },
-  h('path', { d: 'M3 3 C 34 5, 62 15, 84 33 C 98 45, 106 60, 108 80' }),
-  h('path', { d: 'M8 30 C 26 31, 44 38, 58 50 C 70 61, 78 74, 80 92' }),
-  h('path', { d: 'M30 8 C 31 26, 38 44, 50 58 C 61 70, 74 78, 92 80' }),
-  h('path', { d: 'M18 18 C 36 20, 54 28, 66 40' }),
-  h('path', { d: 'M96 96 C 88 100, 78 102, 68 98 C 60 95, 56 88, 58 82 C 60 76, 68 74, 72 78 C 76 82, 74 88, 68 89' }),
-  h('path', { d: 'M40 68 C 46 72, 52 80, 54 90 C 55 98, 50 104, 44 102 C 38 100, 38 92, 44 90' }),
-  h('circle', { cx: 112, cy: 86, r: 2.2, fill: 'currentColor', stroke: 'none' }),
-  h('circle', { cx: 86, cy: 112, r: 1.6, fill: 'currentColor', stroke: 'none' }),
-  h('circle', { cx: 126, cy: 100, r: 1.2, fill: 'currentColor', stroke: 'none' }));
-}
-
 function OrnamentDivider({ label, className }) {
   return h('div', { className: cx('dpwa-divider', className) },
     h('span', { className: 'dpwa-divider-line' }),
@@ -560,7 +544,7 @@ function StatusViewer({ t, accountId, groups, startIndex, onClose, onViewed, onR
     h('button', { type: 'button', className: 'dpwa-status-nav is-prev', 'aria-label': t('status.prev'), onClick: goPrev }, h(IconBack, { size: 22 })),
     h('button', { type: 'button', className: 'dpwa-status-nav is-next', 'aria-label': t('status.next'), onClick: goNext }, h(IconChevron, { size: 22 })),
     h('div', { className: 'dpwa-status-actions' },
-      !item.fromMe ? h('button', {
+      !item.fromMe && group.senderId ? h('button', {
         type: 'button', className: 'dpwa-btn is-small is-glass',
         onClick: () => onReply?.({
           jid: group.senderId,
@@ -669,10 +653,10 @@ function MessageItem({
       }, h(IconEmoji, { size: 15 })) : null) : null,
     h('div', { className: 'dpwa-bubble' },
       message.replyTo ? h('div', {
-        className: cx('dpwa-bubble-quote', message.replyTo.id && 'is-clickable'),
-        onClick: () => message.replyTo.id && onJump?.(message.replyTo.id),
+        className: cx('dpwa-bubble-quote', message.replyTo.id && !message.replyTo.isStatus && 'is-clickable'),
+        onClick: () => message.replyTo.id && !message.replyTo.isStatus && onJump?.(message.replyTo.id),
       },
-      h('strong', null, t('chat.replyingTo')),
+      h('strong', null, message.replyTo.isStatus ? t('status.title') : t('chat.replyingTo')),
       h('span', null, renderMentions(message.replyTo.text || message.replyTo.id || '', message.mentions))) : null,
       hasMedia ? h(MessageMedia, { t, accountId, message, onToast, onOpenMedia }) : null,
       editing ? h('div', { className: 'dpwa-edit-box' },
@@ -1221,6 +1205,10 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
 
   const readFile = useCallback((file) => {
     if (!file) return;
+    if (statusReply) {
+      onToast(t('status.replyTextOnly'));
+      return;
+    }
     if (file.size > 64 * 1024 * 1024) {
       onToast(t('errors.dashboard', { message: '> 64 MB' }));
       return;
@@ -1242,7 +1230,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     };
     reader.onerror = () => onToast(t('common.error'));
     reader.readAsDataURL(file);
-  }, [onToast, t]);
+  }, [onToast, t, statusReply]);
 
   const handleFile = useCallback((event) => {
     const file = event.target.files?.[0];
@@ -1536,7 +1524,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         accountId: account.botId,
         message,
         isGroup,
-        onReply: setReplyTo,
+        onReply: (target) => { setStatusReply(null); setReplyTo(target); },
         onDelete: deleteMessage,
         onToast,
         onOpenMedia,
@@ -1882,6 +1870,12 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     quickOverlay);
 }
 
+function PanelBox({ className, children }) {
+  return h('div', { className: cx('dpwa-panel', className) },
+    h(PanelOrnaments, { variant: 'panel' }),
+    h('div', { className: 'dpwa-panel-scroll' }, children));
+}
+
 function StatusTab({ t, account, onToast, onOpenChat }) {
   const [groups, setGroups] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -1979,7 +1973,7 @@ function StatusTab({ t, account, onToast, onOpenChat }) {
   if (!account) return h('div', { className: 'dpwa-empty' }, t('accounts.empty'));
 
   const ownGroup = groups.find(group => group.fromMe);
-  return h('div', { className: 'dpwa-panel dpwa-status-panel' },
+  return h(PanelBox, { className: 'dpwa-status-panel' },
     h('div', { className: 'dpwa-panel-head' },
       h('h2', { className: 'dpwa-panel-title' }, t('status.title')),
       h('button', { type: 'button', className: 'dpwa-btn is-small is-glass', onClick: () => void load(false) }, t('common.refresh'))),
@@ -2092,8 +2086,7 @@ function ContactsTab({ t, account, onOpenChat, onToast }) {
 
   if (!account) return h('div', { className: 'dpwa-empty' }, t('accounts.empty'));
 
-  return h('div', { className: 'dpwa-panel' },
-    h(PanelOrnaments, { variant: 'panel' }),
+  return h(PanelBox, null,
     h('div', { className: 'dpwa-panel-head' },
       h('h2', { className: 'dpwa-panel-title' }, t('tab.contacts')),
       h('input', {
@@ -2220,8 +2213,7 @@ function MediaTab({ t, account, onOpenChat, onToast, onOpenMedia }) {
     }
   };
 
-  return h('div', { className: 'dpwa-panel' },
-    h(PanelOrnaments, { variant: 'panel' }),
+  return h(PanelBox, null,
     h('div', { className: 'dpwa-panel-head' },
       h('h2', { className: 'dpwa-panel-title' }, t('media.title')),
       h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: () => void load(false) }, t('common.refresh'))),
@@ -2258,8 +2250,7 @@ function AccountsTab({
     try { await onRemove(botId); } finally { setBusyId(null); }
   };
 
-  return h('div', { className: 'dpwa-panel' },
-    h(PanelOrnaments, { variant: 'panel' }),
+  return h(PanelBox, null,
     h('div', { className: 'dpwa-panel-head' },
       h('h2', { className: 'dpwa-panel-title' }, t('accounts.title')),
       h('button', {
@@ -2362,8 +2353,7 @@ function SettingsTab({ t, onToast }) {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const endpoint = `${origin}${info?.apiBase || '/api/personal-whatsapp/v1'}`;
 
-  return h('div', { className: 'dpwa-panel' },
-    h(PanelOrnaments, { variant: 'panel' }),
+  return h(PanelBox, null,
     h('div', { className: 'dpwa-settings' },
       h('h2', { className: 'dpwa-panel-title' }, t('settings.title')),
       h('div', { className: 'dpwa-field' },

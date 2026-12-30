@@ -333,15 +333,6 @@ const CSS = String.raw`
     var(--dpwa-bg-thread) center / cover no-repeat;
   box-shadow: inset 0 0 70px rgba(0, 0, 0, 0.5), 0 14px 40px rgba(0, 0, 0, 0.38), 0 0 28px rgba(38, 110, 220, 0.1);
 }
-.dpwa-flourish {
-  position: absolute; width: 116px; height: 116px; z-index: 1; pointer-events: none;
-  color: rgba(232, 196, 122, 0.55); fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round;
-  filter: drop-shadow(0 0 6px rgba(74, 168, 255, 0.35)); opacity: 0.85;
-}
-.dpwa-flourish.is-tl { top: 8px; left: 8px; }
-.dpwa-flourish.is-tr { top: 8px; right: 8px; transform: scaleX(-1); }
-.dpwa-flourish.is-bl { bottom: 8px; left: 8px; transform: scaleY(-1); }
-.dpwa-flourish.is-br { bottom: 8px; right: 8px; transform: scale(-1, -1); }
 .dpwa-thread-head {
   position: relative; z-index: 3; flex: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 10px 16px;
   border-bottom: 1px solid rgba(120, 180, 255, 0.16);
@@ -861,10 +852,10 @@ const CSS = String.raw`
 }
 
 /* corner ornaments */
-.dpwa-ornaments { position: absolute; inset: 0; pointer-events: none; z-index: 6; }
+.dpwa-ornaments { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
 .dpwa-orn {
   position: absolute; width: 78px; height: 78px; opacity: 0.95;
-  filter: drop-shadow(0 0 4px rgba(120, 210, 255, 0.6)) drop-shadow(0 0 8px rgba(232, 196, 122, 0.25));
+  filter: drop-shadow(0 0 4px rgba(120, 210, 255, 0.55));
 }
 .dpwa-orn.is-tl { top: 1px; left: 1px; }
 .dpwa-orn.is-tr { top: 1px; right: 1px; transform: scaleX(-1); }
@@ -874,14 +865,25 @@ const CSS = String.raw`
 .dpwa-orn-gold { stroke: rgba(255, 214, 135, 1); color: rgba(255, 214, 135, 0.98); }
 .dpwa-ornaments.is-topbar .dpwa-orn { width: 56px; height: 56px; opacity: 0.95; }
 .dpwa-ornaments.is-chatlist .dpwa-orn { width: 82px; height: 82px; opacity: 0.88; }
-.dpwa-ornaments.is-thread .dpwa-orn { width: 132px; height: 132px; opacity: 0.95; filter: drop-shadow(0 0 5px rgba(120, 210, 255, 0.6)) drop-shadow(0 0 10px rgba(232, 196, 122, 0.25)); }
+.dpwa-ornaments.is-thread .dpwa-orn { width: 132px; height: 132px; opacity: 0.95; filter: drop-shadow(0 0 4px rgba(120, 210, 255, 0.55)); }
 .dpwa-ornaments.is-panel .dpwa-orn { width: 76px; height: 76px; opacity: 0.8; }
 .dpwa-ornaments.is-composer .dpwa-orn { width: 58px; height: 58px; opacity: 0.9; }
 .dpwa-ornaments.is-quick .dpwa-orn { width: 64px; height: 64px; opacity: 0.9; }
 .dpwa-ornaments.is-viewer .dpwa-orn { width: 84px; height: 84px; opacity: 0.86; }
 
+/* content above ornaments */
+.dpwa-topbar > :not(.dpwa-ornaments), .dpwa-chatlist > :not(.dpwa-ornaments),
+.dpwa-status-composer > :not(.dpwa-ornaments), .dpwa-quick > :not(.dpwa-ornaments) { position: relative; z-index: 2; }
+.dpwa-panel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; padding: 0; gap: 0; }
+.dpwa-panel-scroll {
+  position: relative; z-index: 2; flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  padding: 16px 22px 30px; display: flex; flex-direction: column; gap: 14px;
+}
+.dpwa-panel-scroll > * { flex: 0 0 auto; }
+.dpwa-status-card-bg { z-index: 0; }
+
 /* double-line glass frames */
-.dpwa-topbar, .dpwa-chatlist, .dpwa-thread, .dpwa-panel, .dpwa-status-composer, .dpwa-quick, .dpwa-status-card, .dpwa-info-drawer { position: relative; }
+.dpwa-topbar, .dpwa-chatlist, .dpwa-thread, .dpwa-panel, .dpwa-status-composer, .dpwa-quick, .dpwa-status-card { position: relative; }
 .dpwa-topbar::after, .dpwa-chatlist::after, .dpwa-thread::after, .dpwa-panel::after, .dpwa-status-composer::after, .dpwa-quick::after, .dpwa-status-card::after {
   content: ""; position: absolute; inset: 4px; border-radius: 14px; pointer-events: none; z-index: 4;
   border: 1px solid rgba(255, 214, 135, 0.34);
@@ -990,7 +992,6 @@ const CSS = String.raw`
 
 /* message bubbles with gold corner brackets */
 .dpwa-bubble {
-  isolation: isolate;
   border-color: rgba(130, 204, 255, 0.55);
   background: linear-gradient(160deg, rgba(18, 48, 96, 0.96), rgba(7, 22, 52, 0.97));
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36), 0 0 18px rgba(60, 150, 255, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 0 18px rgba(74, 168, 255, 0.08);
@@ -1119,8 +1120,11 @@ const CSS = String.raw`
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), 0 0 26px rgba(74, 168, 255, 0.28);
 }
 @media (prefers-reduced-motion: reduce) {
-  .dpwa-thread-empty-ornament, .dpwa-toast, .dpwa-status-seg-fill { animation: none !important; }
-  .dpwa-send, .dpwa-btn, .dpwa-chatitem, .dpwa-rail-btn, .dpwa-refresh-btn { transition: none !important; }
+  .dpwa-thread-empty-ornament, .dpwa-toast { animation: none !important; }
+  .dpwa-status-seg-fill { display: none; }
+  .dpwa-send, .dpwa-btn, .dpwa-chatitem, .dpwa-rail-btn, .dpwa-refresh-btn,
+  .dpwa-status-card-item, .dpwa-contact-card, .dpwa-media-card, .dpwa-emoji-btn { transition: none !important; }
+  .dpwa-status-card-item:hover, .dpwa-contact-card:hover, .dpwa-media-card:hover { transform: none !important; }
 }
 @media (max-width: 960px) {
   .dpwa-ornaments.is-thread .dpwa-orn { width: 72px; height: 72px; }
@@ -1147,7 +1151,6 @@ const CSS = String.raw`
   .dpwa-thread-head { padding: 8px 10px; }
   .dpwa-messages { padding: 12px 10px 10px; }
   .dpwa-composer { padding: 8px 10px 10px; }
-  .dpwa-flourish { width: 78px; height: 78px; }
   .dpwa-emoji-grid { grid-template-columns: repeat(8, minmax(0, 1fr)); }
   .dpwa-emoji-popover { right: 8px; width: calc(100% - 16px); }
 }

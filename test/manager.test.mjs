@@ -528,6 +528,27 @@ test('manager handles reactions, statuses, chat flags and chat info', async () =
         error => error.status === 404);
       await assert.rejects(() => manager.replyStatus(botId, 'ST1', { text: '   ' }),
         error => error.status === 400);
+      // LID-addressed status author is resolved to PN and long replies are chunked
+      store.upsertLidMapping(botId, '999@lid', senderJid);
+      store.recordStatus({
+        botId, id: 'STLID', senderId: '999@lid', senderName: 'Budi', fromMe: false,
+        timestamp: nowSec, receivedAt: Date.now(), type: 'text', text: 'Status LID',
+        raw: JSON.stringify({
+          key: { remoteJid: 'status@broadcast', fromMe: false, id: 'STLID', participant: '999@lid' },
+          message: { extendedTextMessage: { text: 'Status LID' } },
+          messageTimestamp: nowSec,
+        }),
+      });
+      const callsBefore = socketState.calls.length;
+      const lidReply = await manager.replyStatus(botId, 'STLID', { text: `${'a'.repeat(4000)}b` });
+      const lidCalls = socketState.calls.slice(callsBefore).filter(call => call.type === 'send');
+      assert.equal(lidCalls.length, 2);
+      assert.equal(lidCalls[0].jid, senderJid);
+      assert.equal(lidCalls[0].options.quoted.key.id, 'STLID');
+      assert.equal(lidCalls[0].content.text.length, 4000);
+      assert.equal(lidCalls[1].options.quoted, undefined);
+      assert.equal(lidCalls[1].content.text, 'b');
+      assert.equal(lidReply.messages.length, 2);
 
       // status media download is cached under media/<botId>/status
       store.recordStatus({
