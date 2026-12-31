@@ -19,6 +19,12 @@ const { useState, useEffect, useCallback, useMemo, useRef, useReducer } = React;
 const TABS = ['chats', 'status', 'contacts', 'media', 'accounts', 'settings'];
 const MEDIA_KINDS = ['image', 'video', 'audio', 'document', 'sticker'];
 
+function isTabActive() {
+  if (typeof document === 'undefined') return false;
+  if (document.visibilityState !== 'visible') return false;
+  return typeof document.hasFocus !== 'function' || document.hasFocus();
+}
+
 function cx(...values) {
   return values.filter(Boolean).join(' ');
 }
@@ -778,6 +784,9 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const lastTypingRef = useRef(0);
   const rightCtrlRef = useRef(false);
   const rightShiftRef = useRef(false);
+  const messagesRef = useRef([]);
+  const readInFlightRef = useRef(false);
+  messagesRef.current = messages;
 
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(query.trim()), 250);
@@ -976,6 +985,27 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const selectedJid = selected?.jid ?? null;
   const selectedKind = selected?.kind ?? (selectedJid?.endsWith('@g.us') ? 'group' : 'direct');
 
+  const autoMarkRead = useCallback(async (fresh = null) => {
+    if (!account || !selectedJid || readInFlightRef.current) return;
+    if (!isTabActive() || !nearBottomRef.current) return;
+    const source = Array.isArray(fresh) ? fresh : messagesRef.current;
+    if (!source.some(item => !item.fromMe && !item.isRead)) return;
+    readInFlightRef.current = true;
+    try {
+      await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/read`, {
+        method: 'POST', body: {},
+      });
+      const markLocally = list => list.map(item => (!item.fromMe && !item.isRead ? { ...item, isRead: true } : item));
+      setMessages(markLocally);
+      setSearchResults(markLocally);
+      void loadChats(true);
+    } catch {
+      // Retry on the next poll/scroll/focus.
+    } finally {
+      readInFlightRef.current = false;
+    }
+  }, [account?.botId, selectedJid, loadChats]);
+
   useEffect(() => {
     if (!account || !selectedJid) { setMentionCandidates([]); return undefined; }
     let cancelled = false;
@@ -1017,11 +1047,13 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     if (!account || !selectedJid) return;
     try {
       const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages?limit=50`);
-      setMessages(previous => mergeLatest(previous, result.messages || []));
+      const latest = result.messages || [];
+      setMessages(previous => mergeLatest(previous, latest));
+      void autoMarkRead(latest);
     } catch (cause) {
       if (!silent) onToast(cause?.message || t('common.error'));
     }
-  }, [account?.botId, selectedJid, onToast, t]);
+  }, [account?.botId, selectedJid, autoMarkRead, onToast, t]);
 
   useEffect(() => {
     if (!account || !selected) return undefined;
@@ -1061,6 +1093,21 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     }, 2500);
     return () => clearInterval(timer);
   }, [loadLatest, account?.botId, selectedJid]);
+
+  useEffect(() => {
+    if (!account || !selectedJid) return undefined;
+    const onActive = () => {
+      if (!isTabActive()) return;
+      void loadLatest(true);
+      void autoMarkRead();
+    };
+    window.addEventListener('focus', onActive);
+    document.addEventListener('visibilitychange', onActive);
+    return () => {
+      window.removeEventListener('focus', onActive);
+      document.removeEventListener('visibilitychange', onActive);
+    };
+  }, [loadLatest, autoMarkRead, account?.botId, selectedJid]);
 
   useEffect(() => {
     if (messagesLoading || !initialScrollRef.current) return;
@@ -1121,7 +1168,8 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     setShowScrollDown(false);
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
     lastScrollTopRef.current = el.scrollTop;
-  }, []);
+    void autoMarkRead();
+  }, [autoMarkRead]);
 
   const jumpToMessage = useCallback((id) => {
     if (!id) return;
@@ -1767,6 +1815,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
             if (distance < 140) {
               nearBottomRef.current = true;
               setShowScrollDown(false);
+              void autoMarkRead();
             } else if (scrolledUp || !nearBottomRef.current) {
               nearBottomRef.current = false;
               setShowScrollDown(true);
