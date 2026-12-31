@@ -205,8 +205,8 @@ const AVATAR_CLIENT_TTL_MS = 5 * 60 * 1000;
 function loadAvatarUrl(accountId, jid) {
   const key = `${accountId}:${jid}`;
   const cached = avatarCache.get(key);
-  if (cached && cached.url && Date.now() - cached.fetchedAt < AVATAR_CLIENT_TTL_MS) {
-    return Promise.resolve(cached.url);
+  if (cached && Date.now() - cached.fetchedAt < AVATAR_CLIENT_TTL_MS) {
+    return Promise.resolve(cached.url || null);
   }
   if (avatarInflight.has(key)) return avatarInflight.get(key);
   const task = (async () => {
@@ -269,7 +269,7 @@ function Avatar({ name, jid, group, accountId, className }) {
     if (!cacheKey || !visible) return undefined;
     let cancelled = false;
     loadAvatarUrl(accountId, jid).then((next) => {
-      if (!cancelled && next) setUrl(next);
+      if (!cancelled) setUrl(next || null);
     }).catch(() => undefined);
     return () => { cancelled = true; };
   }, [cacheKey, visible]);
