@@ -646,7 +646,7 @@ function ChatInfoDrawer({ t, account, chat, onClose }) {
   const name = info?.name || chat.name || shortJid(chat.jid);
   return h(React.Fragment, null,
     h('div', { className: 'dpwa-drawer-backdrop', onClick: onClose }),
-    h('aside', { className: 'dpwa-info-drawer', role: 'dialog', 'aria-label': t('info.title') },
+    h('aside', { className: 'dpwa-info-drawer', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('info.title') },
       h('div', { className: 'dpwa-info-head' },
         h('strong', null, t('info.title')),
         h('button', { type: 'button', className: 'dpwa-icon-plain', 'aria-label': t('common.close'), onClick: onClose }, h(IconClose, { size: 16 }))),
