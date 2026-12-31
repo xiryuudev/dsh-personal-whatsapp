@@ -476,6 +476,35 @@ const CSS = String.raw`
 /* ---------- message actions / edit ---------- */
 .dpwa-bubble-actions { display: flex; gap: 3px; margin-top: 3px; min-height: 18px; opacity: 0; pointer-events: none; transition: opacity 0.13s ease; }
 .dpwa-msg-row:hover .dpwa-bubble-actions, .dpwa-msg-row:focus-within .dpwa-bubble-actions { opacity: 1; pointer-events: auto; }
+
+/* forward action button (round, right of bubble on hover) */
+.dpwa-forward-btn {
+  position: absolute; top: 50%; left: calc(100% + 8px); z-index: 6;
+  width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
+  padding: 0; cursor: pointer; color: #e8f3ff;
+  background: linear-gradient(160deg, rgba(18, 44, 88, 0.96), rgba(5, 15, 36, 0.98));
+  border: 1px solid rgba(232, 196, 122, 0.55);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), 0 0 16px rgba(74, 168, 255, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  opacity: 0; pointer-events: none; transform: translateY(-50%) scale(0.86);
+  transition: opacity 0.14s ease, transform 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+.dpwa-msg-row:hover .dpwa-forward-btn, .dpwa-msg-row:focus-within .dpwa-forward-btn {
+  opacity: 1; pointer-events: auto; transform: translateY(-50%) scale(1);
+}
+.dpwa-forward-btn:hover, .dpwa-forward-btn:focus-visible {
+  color: #fff4d6; border-color: rgba(255, 224, 158, 0.9);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5), 0 0 22px rgba(232, 196, 122, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.dpwa-forward-dialog { width: min(480px, 92vw); }
+.dpwa-forward-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px 8px; color: #e8f2ff; }
+.dpwa-forward-head strong { flex: 1 1 auto; font-size: 13.5px; letter-spacing: 0.3px; color: var(--dpwa-gold); }
+.dpwa-forward-head-icon { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; color: #f0d29a; background: rgba(232, 196, 122, 0.12); border: 1px solid rgba(232, 196, 122, 0.3); }
+.dpwa-forward-preview { display: flex; flex-direction: column; gap: 3px; margin: 0 14px 10px; padding: 8px 10px; border-radius: 10px; background: rgba(74, 168, 255, 0.08); border: 1px solid rgba(120, 180, 255, 0.18); }
+.dpwa-forward-preview-label { font-size: 10px; letter-spacing: 0.4px; text-transform: uppercase; color: #8fb4de; }
+.dpwa-forward-preview-text { font-size: 12px; color: #e8f2ff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dpwa-forward-item { flex-direction: row; align-items: center; gap: 9px; }
+.dpwa-forward-item:disabled { opacity: 0.5; cursor: default; }
+.dpwa-forward-item-text { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; flex: 1 1 auto; }
 .dpwa-act {
   background: transparent; border: 0; border-radius: 5px; padding: 2px 5px; cursor: pointer;
   font-size: 10px; color: #8fb0d6; white-space: nowrap;
@@ -1134,7 +1163,7 @@ const CSS = String.raw`
   .dpwa-thread-empty-ornament, .dpwa-toast { animation: none !important; }
   .dpwa-status-seg-fill { display: none; }
   .dpwa-send, .dpwa-btn, .dpwa-chatitem, .dpwa-rail-btn, .dpwa-refresh-btn,
-  .dpwa-status-card-item, .dpwa-contact-card, .dpwa-media-card, .dpwa-emoji-btn { transition: none !important; }
+  .dpwa-status-card-item, .dpwa-contact-card, .dpwa-media-card, .dpwa-emoji-btn, .dpwa-forward-btn { transition: none !important; }
   .dpwa-status-card-item:hover, .dpwa-contact-card:hover, .dpwa-media-card:hover { transform: none !important; }
 }
 @media (max-width: 960px) {
@@ -1158,7 +1187,8 @@ const CSS = String.raw`
   .dpwa-chats { grid-template-columns: 1fr; }
   .dpwa-chatlist.has-selection { display: none; }
   .dpwa-thread.is-empty { display: none; }
-  .dpwa-bubble-wrap { max-width: 92%; }
+  .dpwa-bubble-wrap { max-width: 86%; }
+  .dpwa-forward-btn { width: 30px; height: 30px; left: calc(100% + 6px); }
   .dpwa-thread-head { padding: 8px 10px; }
   .dpwa-messages { padding: 12px 10px 10px; }
   .dpwa-composer { padding: 8px 10px 10px; }

@@ -235,6 +235,12 @@ export function createV1Handler({ service, settings, logger = console }) {
           jsonResponse(res, 200, await service.messageEdits(botId, chatJid, seg[5]));
           return;
         }
+        if (seg[4] === 'messages' && seg.length === 7 && seg[6] === 'forward') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const payload = await readJson(req);
+          jsonResponse(res, 200, await service.forwardMessage(botId, chatJid, seg[5], payload));
+          return;
+        }
         if (seg[4] === 'messages' && seg.length === 7 && seg[6] === 'react') {
           if (method !== 'POST') return methodNotAllowed(res, 'POST');
           const payload = await readJson(req);

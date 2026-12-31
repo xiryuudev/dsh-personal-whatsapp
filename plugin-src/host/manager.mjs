@@ -1134,6 +1134,7 @@ export class WhatsappManager {
         replyToSender: null,
         replyToText: null,
         mentions: Array.isArray(fallback.mentions) && fallback.mentions.length > 0 ? fallback.mentions : [],
+        forwarded: fallback.forwarded === true,
         raw: result ? JSON.stringify(result) : null,
         isRead: true,
         imported: false,
@@ -1151,6 +1152,7 @@ export class WhatsappManager {
     if (fallback.ptt !== undefined) row.mediaPtt = fallback.ptt === true;
     if (fallback.replyTo) row.replyToId = fallback.replyTo;
     if (Array.isArray(fallback.mentions) && fallback.mentions.length > 0) row.mentions = fallback.mentions;
+    if (fallback.forwarded === true) row.forwarded = true;
     if (fallback.mediaPath) {
       row.mediaPath = fallback.mediaPath;
       row.mediaDownloaded = true;
@@ -1233,6 +1235,57 @@ export class WhatsappManager {
       if (stored) messages.push(stored);
     }
     return { messages, ids: messages.map(message => message.id), chatJid };
+  }
+
+  async forwardMessage(botId, chatJid, messageId, { target = null, targets = [] } = {}) {
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    if (typeof messageId !== 'string' || !MESSAGE_ID_PATTERN.test(messageId)) {
+      throw badRequest('messageId tidak valid', 'invalid-message');
+    }
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const sourceChat = this.#store.canonicalChatJid(botId, chatJid);
+    const row = this.#store.getMessageRow(botId, sourceChat, messageId);
+    if (!row || row.deleted === 1) throw notFound('Pesan tidak ditemukan', 'unknown-message');
+    const requested = [];
+    if (target !== null && target !== undefined) requested.push(target);
+    if (targets !== null && targets !== undefined) {
+      if (!Array.isArray(targets)) throw badRequest('targets harus berupa array jid', 'invalid-targets');
+      requested.push(...targets);
+    }
+    if (requested.length === 0) throw badRequest('Tujuan forward wajib diisi', 'empty-targets');
+    if (requested.length > 5) throw badRequest('Maksimal 5 tujuan forward', 'too-many-targets');
+    const destinations = [];
+    for (const value of requested) {
+      if (typeof value !== 'string' || !JID_PATTERN.test(value)) {
+        throw badRequest('Tujuan forward tidak valid', 'invalid-targets');
+      }
+      const dest = this.#store.canonicalChatJid(botId, value);
+      if (!destinations.includes(dest)) destinations.push(dest);
+    }
+    const raw = parseRawMessage(row.raw);
+    let payloadMessage = raw?.message ?? null;
+    if (!payloadMessage && row.type === 'text' && row.text) payloadMessage = { conversation: row.text };
+    if (!payloadMessage) throw badRequest('Pesan tidak bisa diteruskan', 'message-unavailable');
+    const key = {
+      remoteJid: sourceChat,
+      fromMe: row.from_me === 1,
+      id: row.id,
+    };
+    if (sourceChat.endsWith('@g.us') && row.from_me !== 1 && row.sender_id) key.participant = row.sender_id;
+    const forward = { key, message: payloadMessage };
+    const { rt, sock } = this.#requireConnected(botId);
+    const messages = [];
+    for (const dest of destinations) {
+      const pending = sock.sendMessage(dest, { forward, force: true }, {});
+      const result = await withTimeout(pending, SEND_TIMEOUT_MS, 'Penerusan pesan ke WhatsApp timeout');
+      const stored = await this.#storeSent(botId, rt, dest, result, {
+        type: row.type,
+        text: row.text ?? '',
+        forwarded: true,
+      });
+      if (stored) messages.push(stored);
+    }
+    return { messages, ids: messages.map(message => message.id), targets: destinations };
   }
 
   async sendMedia(botId, chatJid, {

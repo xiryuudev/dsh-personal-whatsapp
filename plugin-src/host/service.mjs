@@ -227,6 +227,19 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       return manager.messageEdits(botId, chatJid, messageId);
     },
 
+    async forwardMessage(botId, chatJid, messageId, payload) {
+      requireAccount(botId);
+      requireChatJid(chatJid);
+      if (typeof messageId !== 'string' || !MESSAGE_ID_PATTERN.test(messageId)) {
+        throw badRequest('messageId tidak valid');
+      }
+      if (!isRecord(payload)) throw badRequest('Body harus berupa objek JSON');
+      return manager.forwardMessage(botId, chatJid, messageId, {
+        target: payload.target ?? null,
+        targets: payload.targets ?? [],
+      });
+    },
+
     async react(botId, chatJid, messageId, payload) {
       requireAccount(botId);
       requireChatJid(chatJid);

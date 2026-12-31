@@ -60,6 +60,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | POST | `/accounts/:botId/chats/:jid/messages/:messageId/edit` | `{ "text": "..." }` — edit pesan teks milik sendiri; menyimpan versi lama + waktu edit |
 | GET | `/accounts/:botId/chats/:jid/messages/:messageId/edits` | Riwayat versi sebelum edit (`edits[]`) + metadata `editedAt`/`editCount` di `message` |
 | POST | `/accounts/:botId/chats/:jid/messages/:messageId/react` | `{ "emoji": "👍" }`; `emoji: ""` menghapus reaksi sendiri |
+| POST | `/accounts/:botId/chats/:jid/messages/:messageId/forward` | `{ "target": "<chat jid>" }` atau `{ "targets": ["<chat jid>", ...] }` (maks 5); teruskan pesan |
 | GET | `/accounts/:botId/chats/:jid/info` | Info chat: `about` (direct), `description`/`participants` (grup), `pinned`, `archived` |
 | POST | `/accounts/:botId/chats/:jid/pin` | `{ "pinned": true\|false }` — flag lokal (tidak sync ke WhatsApp) |
 | POST | `/accounts/:botId/chats/:jid/archive` | `{ "archived": true\|false }` — flag lokal (tidak sync ke WhatsApp) |

@@ -147,6 +147,21 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
       assert.deepEqual(mentioned.messages[0].mentions, [{ jid: '628111111111@s.whatsapp.net', name: 'Alice', users: ['628111111111'] }]);
       assert.equal(store.listChats(botId)[0].unreadCount, 1);
 
+      // forward a stored message to another chat
+      const targetJid = '628222222222@s.whatsapp.net';
+      const forwarded = await manager.forwardMessage(botId, chatJid, 'IN1', { target: targetJid });
+      assert.equal(forwarded.messages.length, 1);
+      const forwardCall = sessions[0].state.calls.filter(call => call.type === 'send').at(-1);
+      assert.equal(forwardCall.jid, targetJid);
+      assert.deepEqual(forwardCall.content.forward.key, { remoteJid: chatJid, fromMe: false, id: 'IN1' });
+      assert.deepEqual(forwardCall.content.forward.message, { conversation: 'halo' });
+      assert.equal(forwardCall.content.force, true);
+      const forwardedRow = store.getMessageRow(botId, targetJid, forwarded.ids[0]);
+      assert.equal(forwardedRow.forwarded, 1);
+      assert.equal(forwardedRow.type, 'text');
+      assert.equal(forwardedRow.from_me, 1);
+      await assert.rejects(() => manager.forwardMessage(botId, chatJid, 'IN1', {}), /Tujuan forward/);
+
       // send media caches file
       const sentImage = await manager.sendMedia(botId, chatJid, {
         kind: 'image', buffer: Buffer.from('PNGDATA'), mimetype: 'image/png', caption: 'foto',

@@ -649,7 +649,7 @@ function ChatInfoDrawer({ t, account, chat, onClose }) {
 }
 
 function MessageItem({
-  t, accountId, message, isGroup, onReply, onDelete, onToast, onOpenMedia, onReact, onReactMore,
+  t, accountId, message, isGroup, onReply, onDelete, onForward, onToast, onOpenMedia, onReact, onReactMore,
   editing, editDraft, onEditDraftChange, onSaveEdit, onCancelEdit, savingEdit,
   onStartEdit, onToggleHistory, historyOpen, history, historyLoading, onJump,
 }) {
@@ -725,6 +725,10 @@ function MessageItem({
           `${t('chat.edited')}${message.editedAt ? ` ${fmtListTime(message.editedAt, t)}` : ''}`) : null,
         h('span', null, fmtTime(message.timestamp)),
         message.fromMe ? h('span', { className: 'dpwa-tick' + (message.isRead ? ' is-read' : '') }, message.isRead ? '✓✓' : '✓') : null)),
+    !editing ? h('button', {
+      type: 'button', className: 'dpwa-forward-btn', title: t('chat.forward'), 'aria-label': t('chat.forward'),
+      onClick: (event) => { event.stopPropagation(); onForward?.(message); },
+    }, h(IconForward, { size: 16 })) : null,
     reactionGroups.length > 0 ? h('div', { className: 'dpwa-reactions' },
       reactionGroups.map((entry) => h('button', {
         key: entry.emoji, type: 'button',
@@ -779,6 +783,10 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const [quickQuery, setQuickQuery] = useState('');
   const [quickChats, setQuickChats] = useState([]);
   const [quickIndex, setQuickIndex] = useState(0);
+  const [forwardSource, setForwardSource] = useState(null);
+  const [forwardQuery, setForwardQuery] = useState('');
+  const [forwardChats, setForwardChats] = useState([]);
+  const [forwardSending, setForwardSending] = useState(false);
   const [mentionCandidates, setMentionCandidates] = useState([]);
   const [mentionState, setMentionState] = useState(null);
   const [pendingMentions, setPendingMentions] = useState([]);
@@ -1072,6 +1080,58 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
       if (!silent) onToast(cause?.message || t('common.error'));
     }
   }, [account?.botId, selectedJid, autoMarkRead, onToast, t]);
+
+  const openForward = useCallback(async (message) => {
+    if (!account || !message?.id) return;
+    setForwardSource(message);
+    setForwardQuery('');
+    setForwardChats([]);
+    setForwardSending(false);
+    try {
+      const result = await api.request(`/accounts/${account.botId}/chats?q=&limit=200`);
+      setForwardChats(result.chats || []);
+    } catch (cause) {
+      onToast(cause?.message || t('common.error'));
+    }
+  }, [account?.botId, onToast, t]);
+
+  const forwardFiltered = useMemo(() => {
+    const q = forwardQuery.trim().toLowerCase();
+    if (!q) return forwardChats;
+    return forwardChats.filter(chat => [chat.name, chat.jid]
+      .some(value => String(value ?? '').toLowerCase().includes(q)));
+  }, [forwardChats, forwardQuery]);
+
+  const submitForward = useCallback(async (chat) => {
+    if (!account || !forwardSource || forwardSending || !chat?.jid) return;
+    const sourceChatJid = forwardSource.chatJid || selectedJid;
+    if (!sourceChatJid) return;
+    setForwardSending(true);
+    try {
+      await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(sourceChatJid)}/messages/${encodeURIComponent(forwardSource.id)}/forward`, {
+        method: 'POST', body: { target: chat.jid },
+      });
+      setForwardSource(null);
+      onToast(t('chat.forwardSent'));
+      void loadChats(true);
+      if (chat.jid === selectedJid) void loadLatest(false);
+    } catch (cause) {
+      onToast(cause?.message || t('chat.forwardFailed'));
+    } finally {
+      setForwardSending(false);
+    }
+  }, [account?.botId, forwardSource, forwardSending, selectedJid, loadChats, loadLatest, onToast, t]);
+
+  useEffect(() => {
+    if (!forwardSource) return undefined;
+    const onKey = (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      if (!forwardSending) setForwardSource(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [forwardSource, forwardSending]);
 
   useEffect(() => {
     if (!account || !selected) return undefined;
@@ -1610,6 +1670,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         isGroup,
         onReply: (target) => { setStatusReply(null); setReplyTo(target); },
         onDelete: deleteMessage,
+        onForward: (target) => void openForward(target),
         onToast,
         onOpenMedia,
         onReact: (target, emoji) => void reactMessage(target, emoji),
@@ -1716,6 +1777,56 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         h('span', { className: 'dpwa-quick-name' }, chat.name || chat.jid),
         h('span', { className: 'dpwa-quick-sub' }, `${chat.kind === 'group' ? `${t('contacts.group')} · ` : ''}${chat.jid}`)))),
     h('div', { className: 'dpwa-quick-hint' }, t('chat.quickSwitchHint')))) : null;
+
+  const forwardOverlay = forwardSource ? h('div', {
+    className: 'dpwa-quick-backdrop',
+    onMouseDown: (event) => { if (event.target === event.currentTarget && !forwardSending) setForwardSource(null); },
+  },
+  h('div', { className: 'dpwa-quick dpwa-forward-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('chat.forwardTitle') },
+    h(PanelOrnaments, { variant: 'quick' }),
+    h('div', { className: 'dpwa-forward-head' },
+      h('span', { className: 'dpwa-forward-head-icon', 'aria-hidden': 'true' }, h(IconForward, { size: 16 })),
+      h('strong', null, t('chat.forwardTitle')),
+      h('button', {
+        type: 'button', className: 'dpwa-icon-plain', title: t('common.close'), 'aria-label': t('common.close'),
+        disabled: forwardSending, onClick: () => setForwardSource(null),
+      }, h(IconClose, { size: 15 }))),
+    h('div', { className: 'dpwa-forward-preview' },
+      h('span', { className: 'dpwa-forward-preview-label' }, t('chat.forwardPreview')),
+      h('span', { className: 'dpwa-forward-preview-text' }, forwardSource.text || `[${forwardSource.type}]`)),
+    h('div', { className: 'dpwa-quick-head' },
+      h(IconSearch, { size: 16 }),
+      h('input', {
+        className: 'dpwa-quick-input',
+        autoFocus: true,
+        value: forwardQuery,
+        placeholder: t('chat.forwardSearch'),
+        'aria-label': t('chat.forwardSearch'),
+        onChange: (event) => setForwardQuery(event.target.value),
+        onKeyDown: (event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            const chat = forwardFiltered[0];
+            if (chat && !forwardSending) void submitForward(chat);
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            if (!forwardSending) setForwardSource(null);
+          }
+        },
+      })),
+    h('div', { className: 'dpwa-quick-list dpwa-forward-list' },
+      forwardFiltered.length === 0
+        ? h('div', { className: 'dpwa-quick-empty' }, t('chat.forwardEmpty'))
+        : forwardFiltered.map(chat => h('button', {
+          key: chat.jid, type: 'button', className: 'dpwa-quick-item dpwa-forward-item',
+          disabled: forwardSending,
+          onClick: () => void submitForward(chat),
+        },
+        h(Avatar, { name: chat.name, jid: chat.jid, group: chat.kind === 'group', accountId: account.botId }),
+        h('span', { className: 'dpwa-forward-item-text' },
+          h('span', { className: 'dpwa-quick-name' }, chat.name || chat.jid),
+          h('span', { className: 'dpwa-quick-sub' }, `${chat.kind === 'group' ? `${t('contacts.group')} · ` : ''}${chat.jid}`))))),
+    h('div', { className: 'dpwa-quick-hint' }, t('chat.forwardHint')))) : null;
 
   const mentionPopup = mentionState && mentionQueryList.length > 0 ? h('div', { className: 'dpwa-mention-popup', role: 'listbox', 'aria-label': t('chat.mentions') },
     mentionQueryList.map((candidate, index) => h('button', {
@@ -1952,7 +2063,8 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
               disabled: !connected || sending || (!draft.trim() && !pendingFile),
               onClick: () => void send(),
             }, sending ? h('span', { className: 'dpwa-send-spinner', 'aria-hidden': true }) : h(IconSend, { size: 19 })))))),
-    quickOverlay);
+    quickOverlay,
+    forwardOverlay);
 }
 
 function PanelBox({ className, children }) {
