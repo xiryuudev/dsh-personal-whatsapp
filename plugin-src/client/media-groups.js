@@ -1,21 +1,20 @@
 // Groups pending attachments into sends and stored messages into album display entries.
 export function planPendingMedia(files) {
+  const list = (Array.isArray(files) ? files : []).filter(Boolean);
+  const albumFiles = list.filter(file => file.kind === 'image' || file.kind === 'video');
+  const albumSet = new Set(albumFiles);
   const ops = [];
-  let album = [];
-  const flush = () => {
-    if (album.length >= 2) ops.push({ type: 'album', files: album });
-    else if (album.length === 1) ops.push({ type: 'media', files: album });
-    album = [];
-  };
-  for (const file of Array.isArray(files) ? files : []) {
-    if (!file) continue;
-    if (file.kind === 'image' || file.kind === 'video') album.push(file);
-    else {
-      flush();
-      ops.push({ type: 'media', files: [file] });
+  let albumPlaced = false;
+  for (const file of list) {
+    if (albumSet.has(file)) {
+      if (albumPlaced) continue;
+      albumPlaced = true;
+      if (albumFiles.length >= 2) ops.push({ type: 'album', files: albumFiles });
+      else ops.push({ type: 'media', files: [file] });
+      continue;
     }
+    ops.push({ type: 'media', files: [file] });
   }
-  flush();
   return ops;
 }
 

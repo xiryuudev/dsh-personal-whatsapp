@@ -3,17 +3,16 @@ import assert from 'node:assert/strict';
 
 import { groupMessagesForDisplay, planPendingMedia } from '../plugin-src/client/media-groups.js';
 
-test('planPendingMedia turns consecutive photos/videos into one album and keeps other files single', () => {
+test('planPendingMedia puts all photos/videos in one album and keeps other files single', () => {
   const plan = planPendingMedia([
     { id: 'a', kind: 'image' },
-    { id: 'b', kind: 'video' },
     { id: 'c', kind: 'document' },
+    { id: 'b', kind: 'video' },
     { id: 'd', kind: 'image' },
   ]);
   assert.deepEqual(plan.map(op => ({ type: op.type, ids: op.files.map(file => file.id) })), [
-    { type: 'album', ids: ['a', 'b'] },
+    { type: 'album', ids: ['a', 'b', 'd'] },
     { type: 'media', ids: ['c'] },
-    { type: 'media', ids: ['d'] },
   ]);
   assert.deepEqual(planPendingMedia([{ id: 'a', kind: 'audio' }, { id: 'b', kind: 'audio' }]).map(op => op.type), ['media', 'media']);
   assert.deepEqual(planPendingMedia([{ id: 'a', kind: 'image' }, { id: 'b', kind: 'image' }, { id: 'c', kind: 'image' }])[0].files.length, 3);
