@@ -358,7 +358,7 @@ const CSS = String.raw`
 .dpwa-search-count { font-size: 10.5px; color: var(--dpwa-gold); white-space: nowrap; }
 .dpwa-messages {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; position: relative; z-index: 2;
-  padding: 16px 22px 12px; display: flex; flex-direction: column; gap: 10px;
+  padding: 16px 48px 12px 22px; display: flex; flex-direction: column; gap: 10px;
 }
 .dpwa-thread-empty {
   margin: auto; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center;
@@ -1190,7 +1190,7 @@ const CSS = String.raw`
   .dpwa-bubble-wrap { max-width: 86%; }
   .dpwa-forward-btn { width: 30px; height: 30px; left: calc(100% + 6px); }
   .dpwa-thread-head { padding: 8px 10px; }
-  .dpwa-messages { padding: 12px 10px 10px; }
+  .dpwa-messages { padding: 12px 42px 10px 10px; }
   .dpwa-composer { padding: 8px 10px 10px; }
   .dpwa-emoji-grid { grid-template-columns: repeat(8, minmax(0, 1fr)); }
   .dpwa-emoji-popover { right: 8px; width: calc(100% - 16px); }
