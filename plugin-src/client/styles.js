@@ -807,6 +807,9 @@ const CSS = String.raw`
 .dpwa-overlay-audio { padding: 24px; border-radius: 12px; background: rgba(255, 255, 255, 0.06); }
 .dpwa-overlay-audio audio { min-width: min(360px, 80vw); }
 .dpwa-overlay-doc { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 28px 36px; border-radius: 12px; background: rgba(255, 255, 255, 0.06); text-align: center; }
+.dpwa-overlay-body.is-pdf { padding: 12px 16px 16px; align-items: stretch; justify-content: stretch; }
+.dpwa-overlay-pdf { flex: 1 1 auto; width: 100%; height: 100%; min-height: 0; border: 0; border-radius: 12px; background: #0a1428; }
+.dpwa-overlay-pdf .dpwa-overlay-doc { margin: auto; }
 .dpwa-overlay-doc-icon { font-size: 44px; }
 .dpwa-overlay-doc-name { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .dpwa-scroll-bottom {

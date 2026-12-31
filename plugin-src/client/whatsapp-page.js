@@ -288,17 +288,23 @@ function useMediaUrl(path, { auto = true, available = true } = {}) {
 }
 
 function MediaOverlay({ t, media, onClose, onToast }) {
-  const { path, type, name, size } = media;
+  const { path, type, name, size, mimetype = '' } = media;
   const [url, setUrl] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [blobType, setBlobType] = useState('');
   const dragRef = useRef(null);
   const isImage = type === 'image' || type === 'sticker';
   const isVideo = type === 'video';
   const isAudio = type === 'audio';
+  const isPdf = type === 'document' && (
+    /pdf/i.test(String(mimetype))
+    || /\.pdf(?:$|[?#])/i.test(String(name || ''))
+    || /pdf/i.test(String(blobType))
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -306,12 +312,14 @@ function MediaOverlay({ t, media, onClose, onToast }) {
     setLoading(true);
     setError(null);
     setUrl(null);
+    setBlobType('');
     setZoom(1);
     setRotation(0);
     setPan({ x: 0, y: 0 });
     api.blob(path).then((blob) => {
       if (cancelled) return;
       objectUrl = URL.createObjectURL(blob);
+      setBlobType(String(blob.type || ''));
       setUrl(objectUrl);
     }).catch((cause) => {
       if (!cancelled) setError(cause?.message || t('msg.mediaMissing'));
@@ -370,7 +378,7 @@ function MediaOverlay({ t, media, onClose, onToast }) {
         h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: () => setRotation(value => (value + 90) % 360) }, t('media.rotate'))) : null,
       h('button', { type: 'button', className: 'dpwa-btn is-small is-primary', onClick: download }, t('common.download')),
       h('button', { type: 'button', className: 'dpwa-btn is-small', 'aria-label': t('common.close'), onClick: onClose }, '✕'))),
-  h('div', { className: 'dpwa-overlay-body', onMouseDown: closeOnBackdrop },
+  h('div', { className: cx('dpwa-overlay-body', isPdf && 'is-pdf'), onMouseDown: closeOnBackdrop },
     loading ? h('div', { className: 'dpwa-overlay-status' }, t('common.loading')) : null,
     error ? h('div', { className: 'dpwa-overlay-status' }, error) : null,
     url && isImage ? h('img', {
@@ -399,7 +407,17 @@ function MediaOverlay({ t, media, onClose, onToast }) {
     }) : null,
     url && isVideo ? h('video', { className: 'dpwa-overlay-video', src: url, controls: true, autoPlay: true, playsInline: true }) : null,
     url && isAudio ? h('div', { className: 'dpwa-overlay-audio' }, h('audio', { src: url, controls: true, autoPlay: true })) : null,
-    url && !isImage && !isVideo && !isAudio ? h('div', { className: 'dpwa-overlay-doc' },
+    url && isPdf ? h('object', {
+      className: 'dpwa-overlay-pdf',
+      data: `${url}#view=FitH&toolbar=1&navpanes=0`,
+      type: 'application/pdf',
+      'aria-label': name || t('chat.label.document'),
+    },
+    h('div', { className: 'dpwa-overlay-doc' },
+      h('div', { className: 'dpwa-overlay-doc-icon', 'aria-hidden': true }, '📄'),
+      h('div', { className: 'dpwa-overlay-doc-name' }, name || t('chat.label.document')),
+      h('div', { className: 'dpwa-small dpwa-muted' }, t('media.pdfUnavailable')))) : null,
+    url && !isImage && !isVideo && !isAudio && !isPdf ? h('div', { className: 'dpwa-overlay-doc' },
       h('div', { className: 'dpwa-overlay-doc-icon', 'aria-hidden': true }, '📄'),
       h('div', { className: 'dpwa-overlay-doc-name' }, name || t(`chat.label.${type}`)),
       h('div', { className: 'dpwa-small dpwa-muted' }, size ? fmtBytes(size) : '')) : null));
@@ -423,8 +441,8 @@ function MessageMedia({ t, accountId, message, onToast, onOpenMedia }) {
 
   const openViewer = useCallback(() => {
     if (unavailable) return;
-    onOpenMedia({ accountId, path, type: message.type, name: fallbackName, size: media.size });
-  }, [accountId, path, message.type, fallbackName, media.size, unavailable, onOpenMedia]);
+    onOpenMedia({ accountId, path, type: message.type, name: fallbackName, size: media.size, mimetype: media.mimetype || '' });
+  }, [accountId, path, message.type, fallbackName, media.size, media.mimetype, unavailable, onOpenMedia]);
 
   return h('div', { className: 'dpwa-media-box', ref },
     h('div', { className: 'dpwa-media-meta' },
@@ -2189,14 +2207,15 @@ function MediaCard({ t, accountId, item, onOpenChat, onToast, onOpenMedia }) {
   const previewable = ['image', 'sticker', 'video', 'audio'].includes(item.type);
   const isVisual = item.type === 'image' || item.type === 'sticker';
   const clickable = previewable && !unavailable;
+  const canOpen = !unavailable && (previewable || item.type === 'document');
   const { ref, url, loading, error, retry } = useMediaUrl(path, {
     auto: clickable, available: !unavailable,
   });
 
   const openViewer = useCallback(() => {
-    if (!clickable) return;
-    onOpenMedia({ accountId, path, type: item.type, name: fallbackName, size: media.size });
-  }, [accountId, path, item.type, fallbackName, media.size, clickable, onOpenMedia]);
+    if (!canOpen) return;
+    onOpenMedia({ accountId, path, type: item.type, name: fallbackName, size: media.size, mimetype: media.mimetype || '' });
+  }, [accountId, path, item.type, fallbackName, media.size, media.mimetype, canOpen, onOpenMedia]);
 
   const download = useCallback(async () => {
     try { await api.download(path, fallbackName); } catch (cause) { onToast(cause?.message || t('common.error')); }
