@@ -1086,6 +1086,27 @@ export class WhatsappManager {
     return { bot, rt, sock: rt.session.socket };
   }
 
+  #findSelfParticipant(meta, botId) {
+    const accountJid = this.#configStore.get(botId)?.accountJid ?? '';
+    if (!accountJid) return null;
+    const mappedLid = this.#store.resolveMappedJid(botId, accountJid);
+    const participants = Array.isArray(meta?.participants) ? meta.participants : [];
+    return participants.find((participant) => (
+      participant.phoneNumber === accountJid
+      || participant.id === accountJid
+      || participant.lid === accountJid
+      || (mappedLid && (participant.id === mappedLid || participant.lid === mappedLid))
+    )) || null;
+  }
+
+  #findParticipant(meta, jid) {
+    if (!jid) return null;
+    const participants = Array.isArray(meta?.participants) ? meta.participants : [];
+    return participants.find((participant) => (
+      participant.id === jid || participant.phoneNumber === jid || participant.lid === jid
+    )) || null;
+  }
+
   #quoteFor(botId, chatJid, replyTo) {
     if (!replyTo) return undefined;
     if (typeof replyTo !== 'string' || !MESSAGE_ID_PATTERN.test(replyTo)) {
@@ -1470,6 +1491,119 @@ export class WhatsappManager {
     if (!row) throw notFound('Pesan tidak ditemukan', 'unknown-message');
     this.#store.deleteMessageForMe(botId, chatJid, messageId);
     return { ok: true, messageId, chat: this.#store.getChat(botId, chatJid) };
+  }
+
+  async deleteMessageForEveryone(botId, chatJid, messageId) {
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    if (!MESSAGE_ID_PATTERN.test(messageId)) throw badRequest('messageId tidak valid');
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    chatJid = this.#store.canonicalChatJid(botId, chatJid);
+    const row = this.#store.getMessageRow(botId, chatJid, messageId);
+    if (!row || row.deleted === 1) throw notFound('Pesan tidak ditemukan', 'unknown-message');
+    const { sock } = this.#requireConnected(botId);
+    const isGroup = chatJid.endsWith('@g.us');
+    if (row.from_me !== 1) {
+      if (!isGroup) {
+        throw new AppError(403, 'delete-everywhere-forbidden', 'Pesan orang lain hanya dapat dihapus untuk semua oleh admin grup');
+      }
+      if (typeof sock.groupMetadata !== 'function') {
+        throw new AppError(403, 'delete-everywhere-forbidden', 'Metadata grup tidak tersedia');
+      }
+      const meta = await withTimeout(sock.groupMetadata(chatJid), CHAT_INFO_TIMEOUT_MS, 'group metadata timeout');
+      const self = this.#findSelfParticipant(meta, botId);
+      if (!self || !['admin', 'superadmin'].includes(self.admin)) {
+        throw new AppError(403, 'not-group-admin', 'Hanya admin grup yang dapat menghapus pesan orang lain untuk semua');
+      }
+      const rawForSender = parseRawMessage(row.raw);
+      const target = this.#findParticipant(meta, row.sender_id)
+        || this.#findParticipant(meta, rawForSender?.key?.participant);
+      if (target?.admin === 'superadmin') {
+        throw new AppError(403, 'superadmin-protected', 'Pesan superadmin grup tidak dapat dihapus untuk semua');
+      }
+    }
+    const raw = parseRawMessage(row.raw);
+    const key = raw?.key ? { ...raw.key } : { remoteJid: chatJid, fromMe: row.from_me === 1, id: row.id };
+    key.remoteJid = chatJid;
+    key.id = row.id;
+    key.fromMe = row.from_me === 1;
+    if (isGroup && row.from_me !== 1 && row.sender_id && !key.participant) key.participant = row.sender_id;
+    try {
+      await withTimeout(
+        sock.sendMessage(chatJid, { delete: key }, {}),
+        SEND_TIMEOUT_MS,
+        'Hapus pesan untuk semua timeout',
+      );
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw upstream('Gagal menghapus pesan untuk semua di WhatsApp', 'delete-everywhere-failed');
+    }
+    this.#store.deleteMessageForMe(botId, chatJid, messageId);
+    return { ok: true, messageId, deletedForEveryone: true, chat: this.#store.getChat(botId, chatJid) };
+  }
+
+  async updateGroupParticipant(botId, groupJid, participantJid, action) {
+    if (!JID_PATTERN.test(groupJid) || !groupJid.endsWith('@g.us')) {
+      throw badRequest('groupJid tidak valid', 'invalid-target');
+    }
+    if (!JID_PATTERN.test(participantJid)) {
+      throw badRequest('participant tidak valid', 'invalid-participant');
+    }
+    if (!['promote', 'demote', 'remove'].includes(action)) {
+      throw badRequest('action tidak valid', 'invalid-action');
+    }
+    if (!this.#configStore.get(botId)) throw notFound('Akun WhatsApp tidak ditemukan', 'unknown-account');
+    const { sock } = this.#requireConnected(botId);
+    if (typeof sock.groupMetadata !== 'function' || typeof sock.groupParticipantsUpdate !== 'function') {
+      throw upstream('Fitur anggota grup tidak tersedia', 'group-action-unavailable');
+    }
+    let meta;
+    try {
+      meta = await withTimeout(sock.groupMetadata(groupJid), CHAT_INFO_TIMEOUT_MS, 'group metadata timeout');
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw upstream('Gagal mengambil metadata grup', 'group-metadata-failed');
+    }
+    const self = this.#findSelfParticipant(meta, botId);
+    if (!self || !['admin', 'superadmin'].includes(self.admin)) {
+      throw new AppError(403, 'not-group-admin', 'Hanya admin grup yang dapat mengubah anggota');
+    }
+    const target = this.#findParticipant(meta, participantJid);
+    if (!target) throw notFound('Anggota grup tidak ditemukan', 'unknown-participant');
+    if (target.id === self.id || (target.phoneNumber && target.phoneNumber === self.phoneNumber)) {
+      throw badRequest('Tidak dapat mengubah diri sendiri', 'self-action');
+    }
+    if (target.admin === 'superadmin') {
+      throw new AppError(403, 'superadmin-protected', 'Superadmin grup tidak dapat diubah');
+    }
+    if (action === 'promote' && target.admin === 'admin') {
+      throw badRequest('Anggota sudah menjadi admin', 'already-admin');
+    }
+    if (action === 'demote' && target.admin !== 'admin') {
+      throw badRequest('Anggota bukan admin', 'not-admin');
+    }
+    let result;
+    try {
+      result = await withTimeout(
+        sock.groupParticipantsUpdate(groupJid, [target.id], action),
+        20_000,
+        'Aksi anggota grup timeout',
+      );
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw upstream('Gagal mengubah anggota grup di WhatsApp', 'group-action-failed');
+    }
+    const failed = Array.isArray(result)
+      ? result.find(entry => entry && entry.status !== undefined && String(entry.status) !== '200')
+      : null;
+    if (failed) {
+      throw upstream(`WhatsApp menolak aksi anggota grup (${failed.status})`, 'group-action-rejected');
+    }
+    return {
+      ok: true,
+      action,
+      participant: { jid: target.id, phoneNumber: target.phoneNumber ?? null },
+      status: result,
+    };
   }
 
   // ---------------- media ----------------
@@ -2201,6 +2335,7 @@ export class WhatsappManager {
       return { jid, name, phoneNumber, admin: participant.admin ?? null };
     });
     const name = meta?.subject || cached?.subject || chat.name || canonical;
+    const self = this.#findSelfParticipant(meta, botId);
     return {
       jid: canonical,
       kind,
@@ -2210,6 +2345,9 @@ export class WhatsappManager {
       description: meta?.desc ?? cached?.description ?? '',
       participants,
       size: participants.length || cached?.participants || 0,
+      selfJid: self?.id ?? null,
+      selfPhoneNumber: self?.phoneNumber ?? null,
+      selfRole: self?.admin ?? null,
       pinned: chat.pinned,
       archived: chat.archived,
     };
@@ -2228,6 +2366,7 @@ export class WhatsappManager {
             description: meta.desc ?? '',
             participants: Array.isArray(meta.participants) ? meta.participants.length : 0,
           });
+          const self = this.#findSelfParticipant(meta, botId);
           return {
             jid: meta.id,
             subject: meta.subject ?? jid,
@@ -2248,6 +2387,9 @@ export class WhatsappManager {
             }),
             owner: meta.owner ?? null,
             size: Array.isArray(meta.participants) ? meta.participants.length : 0,
+            selfJid: self?.id ?? null,
+            selfPhoneNumber: self?.phoneNumber ?? null,
+            selfRole: self?.admin ?? null,
           };
         }
       } catch {

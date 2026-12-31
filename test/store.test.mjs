@@ -363,3 +363,19 @@ test('messageFromRow exposes album parent and child metadata from raw payloads',
   assert.equal(child.albumParent, null);
   assert.equal(listed.find(message => message.id === 'HD_CHILD').albumParentId, null);
 }));
+
+
+test('listMedia filters by file name query', () => withStore((store) => {
+  const bot = 'whatsapp_mediaq0000000000000000';
+  const chat = '120363000000000001@g.us';
+  for (const [id, name] of [['d1', 'MATERI PIDATO PPT.pdf'], ['d2', 'Rekayasa Sistem Informasi.pdf'], ['d3', 'materi_pidato.docx']]) {
+    store.recordMessage({
+      botId: bot, chatJid: chat, chatKind: 'group', id, fromMe: false, senderId: '1@lid',
+      timestamp: 1000, receivedAt: 1000, type: 'document', text: '', mediaName: name,
+      mediaMimetype: 'application/pdf', isRead: true,
+    });
+  }
+  assert.deepEqual(store.listMedia(bot, { q: 'pidato' }).messages.map(m => m.name || m.media.name), ['materi_pidato.docx', 'MATERI PIDATO PPT.pdf']);
+  assert.deepEqual(store.listMedia(bot, { q: 'PIDATO', kind: 'document', limit: 10 }).messages.map(m => m.id), ['d3', 'd1']);
+  assert.equal(store.listMedia(bot, { q: 'tidak-ada' }).messages.length, 0);
+}));

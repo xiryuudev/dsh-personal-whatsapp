@@ -222,7 +222,10 @@ export function createV1Handler({ service, settings, logger = console }) {
           return methodNotAllowed(res, 'GET, POST');
         }
         if (seg[4] === 'messages' && seg.length === 6 && method === 'DELETE') {
-          jsonResponse(res, 200, await service.deleteMessage(botId, chatJid, seg[5]));
+          const forEveryone = q.get('forEveryone') === '1' || q.get('scope') === 'everyone';
+          jsonResponse(res, 200, forEveryone
+            ? await service.deleteMessageForEveryone(botId, chatJid, seg[5])
+            : await service.deleteMessage(botId, chatJid, seg[5]));
           return;
         }
         if (seg[4] === 'messages' && seg.length === 7 && seg[6] === 'edit') {
@@ -410,6 +413,7 @@ export function createV1Handler({ service, settings, logger = console }) {
           kind: q.get('kind') ?? '',
           limit: q.get('limit'),
           before: q.get('before'),
+          q: q.get('q') ?? '',
         }));
         return;
       }
@@ -440,6 +444,12 @@ export function createV1Handler({ service, settings, logger = console }) {
         if (seg.length === 4) {
           if (method !== 'GET') return methodNotAllowed(res, 'GET');
           jsonResponse(res, 200, await service.groupInfo(botId, seg[3]));
+          return;
+        }
+        if (seg.length === 5 && seg[4] === 'participants') {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const payload = await readJson(req);
+          jsonResponse(res, 200, await service.updateGroupParticipant(botId, seg[3], payload));
           return;
         }
       }

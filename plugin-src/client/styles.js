@@ -724,6 +724,64 @@ const CSS = String.raw`
 }
 .dpwa-album-caption { margin-top: 6px; padding: 0 2px; }
 
+/* ---------- context menu, selection, search ---------- */
+.dpwa-context-menu {
+  position: fixed; z-index: 2600; min-width: 190px; padding: 5px; border-radius: 12px;
+  background: linear-gradient(180deg, rgba(10, 26, 56, 0.99), rgba(4, 12, 28, 0.99));
+  border: 1px solid rgba(232, 196, 122, 0.45);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.6), 0 0 24px rgba(74, 168, 255, 0.18);
+  color: #e8f2ff; font-size: 12px;
+}
+.dpwa-ctx-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%;
+  padding: 7px 9px; border: 0; border-radius: 8px; background: transparent; color: inherit;
+  text-align: left; cursor: pointer; font: inherit;
+}
+.dpwa-ctx-item:hover:not(:disabled), .dpwa-ctx-item:focus-visible { background: rgba(74, 168, 255, 0.17); }
+.dpwa-ctx-item:disabled { opacity: 0.38; cursor: default; }
+.dpwa-ctx-item.is-danger { color: #ffb3c0; }
+.dpwa-ctx-group { position: relative; }
+.dpwa-ctx-submenu {
+  position: absolute; top: 0; min-width: 185px; padding: 5px; border-radius: 12px; z-index: 2601;
+  background: linear-gradient(180deg, rgba(10, 26, 56, 0.99), rgba(4, 12, 28, 0.99));
+  border: 1px solid rgba(232, 196, 122, 0.45);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.6), 0 0 24px rgba(74, 168, 255, 0.18);
+}
+.dpwa-ctx-submenu.is-right { left: calc(100% + 5px); }
+.dpwa-ctx-submenu.is-left { right: calc(100% + 5px); }
+.dpwa-ctx-arrow { opacity: 0.65; font-size: 10px; }
+.dpwa-select-bar {
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin: 0 12px 4px; padding: 8px 12px;
+  border-radius: 12px; position: relative; z-index: 4; color: #e8f2ff; font-size: 11.5px;
+  background: linear-gradient(180deg, rgba(10, 28, 60, 0.96), rgba(4, 14, 34, 0.96));
+  border: 1px solid rgba(232, 196, 122, 0.42);
+  box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.25);
+}
+.dpwa-select-count { font-weight: 700; color: var(--dpwa-gold); margin-right: auto; }
+.dpwa-select-check {
+  position: absolute; top: 50%; left: calc(100% + 8px); transform: translateY(-50%); z-index: 7;
+  width: 26px; height: 26px; padding: 0; border-radius: 8px; display: grid; place-items: center; cursor: pointer;
+  border: 1px solid rgba(232, 196, 122, 0.55); background: rgba(6, 18, 42, 0.92); color: #f5f9ff;
+  font-size: 14px; font-weight: 800; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+.dpwa-msg-row.is-me .dpwa-select-check { left: auto; right: calc(100% + 8px); }
+.dpwa-select-check.is-checked {
+  background: linear-gradient(160deg, #f4d28c, #d7a84c); border-color: rgba(255, 234, 190, 0.9); color: #1a1203;
+}
+.dpwa-msg-row.is-selecting { cursor: pointer; border-radius: 14px; }
+.dpwa-msg-row.is-selecting:hover { background: rgba(74, 168, 255, 0.07); }
+.dpwa-msg-row.is-selected { background: rgba(232, 196, 122, 0.09); border-radius: 14px; }
+.dpwa-msg-row.is-selecting .dpwa-bubble { pointer-events: none; }
+.dpwa-msg-row.is-selecting .dpwa-bubble-actions,
+.dpwa-msg-row.is-selecting .dpwa-reactions,
+.dpwa-msg-row.is-selecting .dpwa-react-bar { display: none; }
+.dpwa-media-search {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; margin: 0 0 10px;
+  border-radius: 10px; color: #8fb3d9;
+  background: rgba(5, 16, 38, 0.9); border: 1px solid rgba(120, 180, 255, 0.2);
+}
+.dpwa-info-member.is-busy { opacity: 0.5; pointer-events: none; }
+
 /* ---------- info drawer ---------- */
 .dpwa-drawer-backdrop { position: absolute; inset: 0; z-index: 30; background: rgba(2, 6, 16, 0.55); backdrop-filter: blur(3px); }
 .dpwa-info-drawer {
@@ -1271,6 +1329,9 @@ const CSS = String.raw`
   .dpwa-msg-row.is-album .dpwa-bubble-wrap { width: min(420px, 86%); max-width: 86%; }
   .dpwa-forward-btn { width: 30px; height: 30px; left: calc(100% + 6px); }
   .dpwa-msg-row.is-me .dpwa-forward-btn { right: calc(100% + 6px); }
+  .dpwa-select-check { width: 22px; height: 22px; left: calc(100% + 6px); }
+  .dpwa-msg-row.is-me .dpwa-select-check { right: calc(100% + 6px); }
+  .dpwa-select-bar { margin: 0 6px 4px; padding: 6px 8px; }
   .dpwa-thread-head { padding: 8px 10px; }
   .dpwa-messages { padding: 12px 10px 10px; }
   .dpwa-composer { padding: 8px 10px 10px; }

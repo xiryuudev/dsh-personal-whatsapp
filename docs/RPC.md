@@ -66,7 +66,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | POST | `/accounts/:botId/chats/:jid/archive` | `{ "archived": true\|false }` — flag lokal (tidak sync ke WhatsApp) |
 | POST | `/accounts/:botId/chats/:jid/read` | `{ "messageIds": ["..."] }` atau `{}` = semua pesan belum dibaca di chat |
 | POST | `/accounts/:botId/chats/:jid/typing` | `{ "state": "composing" }` / `paused` |
-| DELETE | `/accounts/:botId/chats/:chatJid/messages/:messageId` | Hapus **untuk saya** (lokal, tidak revoke di WA) |
+| DELETE | `/accounts/:botId/chats/:chatJid/messages/:messageId` | Hapus **untuk saya** (lokal, tidak revoke di WA); tambah `?forEveryone=1` untuk hapus untuk semua (pesan sendiri, atau pesan orang lain di grup bila akun admin/superadmin) |
 | GET | `/accounts/:botId/chats/:jid/export?format=json` | `format=json` atau `txt` |
 | GET | `/accounts/:botId/search?q=&limit=50` | Cari pesan + kontak |
 
@@ -89,7 +89,7 @@ karakter. `replyTo` adalah `id` pesan di chat tersebut.
 | POST | `/accounts/:botId/chats/:jid/media` | Kirim media (JSON base64) |
 | POST | `/accounts/:botId/chats/:jid/album` | Kirim album foto/video `{ "items": [{ "kind": "image", "data": "data:...", "mimetype": "image/png", "fileName": "foto.png" }], "caption": "...", "replyTo": null }` (2–10 item) |
 | GET | `/accounts/:botId/messages/:chatJid/:messageId/media` | Unduh media on-demand (stream binary, header `Content-Type` & `Content-Disposition`) |
-| GET | `/accounts/:botId/media?kind=&limit=60&before=<ms>` | Daftar pesan bermedia |
+| GET | `/accounts/:botId/media?kind=&limit=60&before=<ms>&q=<nama>` | Daftar pesan bermedia; `q` memfilter berdasarkan nama file (`media_name`) |
 
 Body kirim media:
 
@@ -130,7 +130,8 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | GET | `/accounts/:botId/contacts?q=&limit=300` | Kontak + grup (gabungan, terurut nama, dedupe LID↔PN) |
 | POST | `/accounts/:botId/contacts/refresh` | Paksa app-state resync kontak dari WhatsApp lalu perbarui nama chat |
 | GET | `/accounts/:botId/groups?q=` | Hanya grup |
-| GET | `/accounts/:botId/groups/:jid` | Metadata grup (live dari WA bila terhubung, fallback cache) |
+| GET | `/accounts/:botId/groups/:jid` | Metadata grup (live dari WA bila terhubung, fallback cache) + `selfRole`, `selfJid` |
+| POST | `/accounts/:botId/groups/:jid/participants` | `{ "participant": "<jid>", "action": "promote"\|"demote"\|"remove" }` — aksi member; hanya admin/superadmin, bukan diri sendiri/superadmin lain |
 | GET | `/accounts/:botId/avatars/:jid` | Foto profil chat/kontak/grup (on-demand, cache 1 jam di `media/<botId>/avatars/`; URL berubah → otomatis ambil ulang; `404 no-avatar` kalau tidak ada) |
 
 ## Settings

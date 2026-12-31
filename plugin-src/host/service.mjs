@@ -313,6 +313,15 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       return manager.deleteMessageForMe(botId, chatJid, messageId);
     },
 
+    async deleteMessageForEveryone(botId, chatJid, messageId) {
+      requireAccount(botId);
+      requireChatJid(chatJid);
+      if (typeof messageId !== 'string' || !MESSAGE_ID_PATTERN.test(messageId)) {
+        throw badRequest('messageId tidak valid');
+      }
+      return manager.deleteMessageForEveryone(botId, chatJid, messageId);
+    },
+
     async mediaFile(botId, chatJid, messageId) {
       requireAccount(botId);
       requireChatJid(chatJid);
@@ -412,7 +421,7 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       return file;
     },
 
-    async media(botId, { kind = '', limit, before } = {}) {
+    async media(botId, { kind = '', limit, before, q = '' } = {}) {
       requireAccount(botId);
       if (kind && !['image', 'video', 'audio', 'document', 'sticker'].includes(kind)) {
         throw badRequest('kind media tidak valid');
@@ -421,6 +430,7 @@ export function createService({ manager, store, settings, dataDir, version = '0.
         kind,
         limit: limitParam(limit, 60, 200),
         before: optionalTimestamp(before),
+        q: typeof q === 'string' ? q : '',
       });
     },
 
@@ -442,6 +452,16 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       requireAccount(botId);
       requireChatJid(jid);
       return manager.getGroupInfo(botId, jid);
+    },
+
+    async updateGroupParticipant(botId, jid, payload) {
+      requireAccount(botId);
+      requireChatJid(jid);
+      if (!isRecord(payload)) throw badRequest('Body harus berupa objek JSON');
+      if (typeof payload.participant !== 'string' || !JID_PATTERN.test(payload.participant)) {
+        throw badRequest('participant tidak valid');
+      }
+      return manager.updateGroupParticipant(botId, jid, payload.participant, payload.action);
     },
 
     async search(botId, { q = '', limit } = {}) {

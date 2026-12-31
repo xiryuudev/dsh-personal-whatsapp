@@ -56,7 +56,24 @@ function makeSessionFactory(identity, onCreate, profiles = {}) {
       updateMediaMessage: async message => message,
       resyncAppState: async (collections, initial) => { state.calls.push({ type: 'resync', collections, initial }); },
       groupFetchAllParticipating: async () => ({}),
-      groupMetadata: async jid => ({ id: jid, subject: 'Grup', desc: '', participants: [{ id: '1' }] }),
+      groupMetadata: async jid => {
+        if (jid === '120363000000000098@g.us') {
+          return {
+            id: jid, subject: 'Grup Aksi', desc: '',
+            participants: [
+              { id: 'self@lid', phoneNumber: identity.accountJid, admin: 'superadmin' },
+              { id: 'member@lid', phoneNumber: '628222222222@s.whatsapp.net', admin: null },
+              { id: 'admin@lid', phoneNumber: '628333333333@s.whatsapp.net', admin: 'admin' },
+              { id: 'super@lid', phoneNumber: '628444444444@s.whatsapp.net', admin: 'superadmin' },
+            ],
+          };
+        }
+        return { id: jid, subject: 'Grup', desc: '', participants: [{ id: '1' }] };
+      },
+      groupParticipantsUpdate: async (jid, participants, action) => {
+        state.calls.push({ type: 'groupParticipants', jid, participants, action });
+        return participants.map(id => ({ jid: id, status: '200' }));
+      },
       fetchStatus: async jid => [{ id: jid, status: { status: 'Halo status', setAt: new Date() } }],
     };
     const session = {
@@ -694,6 +711,52 @@ test('manager handles reactions, statuses, chat flags and chat info', async () =
       assert.equal(groupInfo.participants.length, 1);
       assert.equal(groupInfo.participants[0].jid, '1');
       assert.equal(groupInfo.size, 1);
+
+      // group member admin actions and delete for everyone
+      const actionGroup = '120363000000000098@g.us';
+      store.recordMessage({
+        botId, chatJid: actionGroup, chatKind: 'group', id: 'AM1', fromMe: false, senderId: 'member@lid',
+        senderName: 'Member', timestamp: nowSec * 1000 + 1, receivedAt: nowSec * 1000 + 1, type: 'text', text: 'pesan member',
+        raw: JSON.stringify({ key: { remoteJid: actionGroup, fromMe: false, id: 'AM1', participant: 'member@lid' }, message: { conversation: 'pesan member' } }),
+      });
+      const actionInfo = await manager.getChatInfo(botId, actionGroup);
+      assert.equal(actionInfo.selfRole, 'superadmin');
+      assert.equal(actionInfo.selfJid, 'self@lid');
+      assert.equal(actionInfo.participants.length, 4);
+      const promoted = await manager.updateGroupParticipant(botId, actionGroup, 'member@lid', 'promote');
+      assert.equal(promoted.ok, true);
+      const actionCall = sessions[0].state.calls.at(-1);
+      assert.equal(actionCall.type, 'groupParticipants');
+      assert.equal(actionCall.action, 'promote');
+      assert.deepEqual(actionCall.participants, ['member@lid']);
+      await assert.rejects(
+        () => manager.updateGroupParticipant(botId, actionGroup, 'self@lid', 'demote'),
+        error => error.status === 400 && error.code === 'self-action',
+      );
+      await assert.rejects(
+        () => manager.updateGroupParticipant(botId, actionGroup, 'super@lid', 'remove'),
+        error => error.status === 403 && error.code === 'superadmin-protected',
+      );
+      await assert.rejects(
+        () => manager.updateGroupParticipant(botId, actionGroup, 'admin@lid', 'promote'),
+        error => error.status === 400 && error.code === 'already-admin',
+      );
+      const ownDeleteTarget = await manager.sendText(botId, chatJid, { text: 'hapus semua' });
+      await manager.deleteMessageForEveryone(botId, chatJid, ownDeleteTarget.ids[0]);
+      const deleteOwnCall = sessions[0].state.calls.filter(call => call.type === 'send' && call.content?.delete).at(-1);
+      assert.equal(deleteOwnCall.content.delete.id, ownDeleteTarget.ids[0]);
+      assert.equal(store.getMessageRow(botId, chatJid, ownDeleteTarget.ids[0]).deleted, 1);
+      store.recordMessage({
+        botId, chatJid, chatKind: 'direct', id: 'D_OTHER', fromMe: false, senderId: chatJid,
+        timestamp: nowSec * 1000 + 5, receivedAt: nowSec * 1000 + 5, type: 'text', text: 'orang lain',
+        raw: JSON.stringify({ key: { remoteJid: chatJid, fromMe: false, id: 'D_OTHER' }, message: { conversation: 'orang lain' } }),
+      });
+      await assert.rejects(
+        () => manager.deleteMessageForEveryone(botId, chatJid, 'D_OTHER'),
+        error => error.status === 403 && error.code === 'delete-everywhere-forbidden',
+      );
+      await manager.deleteMessageForEveryone(botId, actionGroup, 'AM1');
+      assert.equal(store.getMessageRow(botId, actionGroup, 'AM1').deleted, 1);
     } finally {
       await manager.close();
     }

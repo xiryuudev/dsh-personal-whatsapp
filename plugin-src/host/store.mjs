@@ -1151,13 +1151,18 @@ export class Store {
     `).run(path, size, downloaded ? 1 : 0, error, botId, chatJid, id);
   }
 
-  listMedia(botId, { kind = '', limit = 60, before = null } = {}) {
+  listMedia(botId, { kind = '', limit = 60, before = null, q = '' } = {}) {
     const capped = Math.min(Math.max(Number(limit) || 60, 1), 200);
     const params = [botId];
     let where = "m.bot_id = ? AND m.deleted = 0 AND m.type IN ('image','video','audio','document','sticker')";
     if (kind) {
       where += ' AND m.type = ?';
       params.push(kind);
+    }
+    const term = String(q ?? '').trim();
+    if (term) {
+      where += " AND m.media_name LIKE ? ESCAPE '\\'";
+      params.push(`%${term.replace(/[\\%_]/g, ch => `\\${ch}`)}%`);
     }
     if (before !== null && before !== undefined && Number.isFinite(Number(before))) {
       where += ' AND m.timestamp < ?';
