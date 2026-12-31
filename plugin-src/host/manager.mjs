@@ -847,6 +847,15 @@ export class WhatsappManager {
         && update?.update?.messageStubType === proto.WebMessageInfo.StubType.REVOKE) {
         this.#store.deleteStatus(botId, key.id);
       }
+      if (key?.id && key?.remoteJid && key.remoteJid !== 'status@broadcast'
+        && (update?.update?.messageStubType === proto.WebMessageInfo.StubType.REVOKE
+          || message?.protocolMessage?.type === proto.Message.ProtocolMessage.Type.REVOKE
+          || message?.protocolMessage?.key?.id)) {
+        const targetChat = this.#store.canonicalChatJid(botId, key.remoteJid);
+        const targetId = message?.protocolMessage?.type === proto.Message.ProtocolMessage.Type.REVOKE
+          ? (message.protocolMessage.key?.id || key.id) : key.id;
+        this.#store.deleteMessageForMe(botId, targetChat, targetId);
+      }
       if (key?.id && key?.remoteJid && update?.update?.status === 4) {
         const chatJid = this.#store.canonicalChatJid(botId, key.remoteJid);
         this.#store.markMessagesReadByIds(botId, chatJid, [key.id]);
@@ -885,6 +894,13 @@ export class WhatsappManager {
     if (key) {
       this.#ingestLidPair(botId, key.remoteJid, key.remoteJidAlt);
       this.#ingestLidPair(botId, key.participant, key.participantAlt);
+    }
+    const protocolMessage = raw?.message?.protocolMessage;
+    if (protocolMessage?.type === proto.Message.ProtocolMessage.Type.REVOKE
+      && protocolMessage.key?.id && key?.remoteJid && key.remoteJid !== 'status@broadcast') {
+      const targetChat = this.#store.canonicalChatJid(botId, key.remoteJid);
+      this.#store.deleteMessageForMe(botId, targetChat, protocolMessage.key.id);
+      return;
     }
     if (key?.remoteJid === 'status@broadcast') {
       this.#recordIncomingStatus(botId, rt, raw, accountJid);
