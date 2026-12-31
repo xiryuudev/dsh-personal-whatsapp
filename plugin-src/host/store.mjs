@@ -201,6 +201,8 @@ export function messageFromRow(row) {
     } : null,
     imported: row.imported === 1,
     forwarded: row.forwarded === 1,
+    mentionsAll: row.mentions_all === 1,
+    mentionsMe: row.mentions_me === 1,
     albumParentId: album.albumParentId ?? null,
     albumParent: album.albumParent ?? null,
     isRead: row.is_read === 1,
@@ -361,6 +363,25 @@ function rawMentions(rawText) {
     for (const jid of list) if (typeof jid === 'string' && jid) set.add(jid);
   }
   return [...set];
+}
+
+function rawMentionsAll(rawText) {
+  if (!rawText) return false;
+  let raw;
+  try { raw = JSON.parse(rawText); } catch { return false; }
+  let content = raw?.message;
+  for (let depth = 0; depth < 5 && content && typeof content === 'object'; depth += 1) {
+    const wrapper = RAW_WRAPPERS.find(key => content[key]?.message);
+    if (!wrapper) break;
+    content = content[wrapper].message;
+  }
+  if (!content || typeof content !== 'object') return false;
+  for (const key of Object.keys(content)) {
+    const context = content[key]?.contextInfo;
+    if (!context) continue;
+    if (Number(context.nonJidMentions) > 0 || context.mentionAll === true) return true;
+  }
+  return false;
 }
 
 function rawMediaAvailable(rawText) {
@@ -629,6 +650,7 @@ export class Store {
         || '';
       if (resolved && !looksMaskedPhone(resolved)) chat.name = resolved;
     }
+    chat.unreadMentionCount = this.#unreadMentionCounts(botId, [jid]).get(jid) || 0;
     return chat;
   }
 
@@ -794,6 +816,7 @@ export class Store {
       const contact = contacts.get(jid);
       return contact ? preferredName(contact.name, contact.notify_name) : '';
     };
+    const mentionCounts = this.#unreadMentionCounts(botId, rows.map(row => row.jid));
     return rows.map(row => {
       let display = row.name && !looksMaskedPhone(row.name) && row.name !== row.jid ? row.name : '';
       if (!display) {
@@ -809,6 +832,7 @@ export class Store {
         ...chatFromRow(row),
         name: display || row.jid,
         hasMessages: row.last_message_id !== null,
+        unreadMentionCount: mentionCounts.get(row.jid) || 0,
       };
     });
   }
@@ -948,8 +972,69 @@ export class Store {
     }));
   }
 
+  #mentionContext(botId) {
+    const accountJid = this.#db.prepare('SELECT account_jid FROM accounts WHERE bot_id = ?').get(botId)?.account_jid ?? '';
+    const clean = (value) => (typeof value === 'string' ? value.replace(/:\d+(?=@)/, '') : '');
+    const selfJids = new Set();
+    if (accountJid) {
+      selfJids.add(clean(accountJid));
+      const mapped = this.resolveMappedJid(botId, clean(accountJid));
+      if (mapped) selfJids.add(clean(mapped));
+    }
+    return { selfJids, clean };
+  }
+
+  #mentionsSelf(botId, row, ctx, mentionAll = null) {
+    if (!row || row.from_me === 1) return false;
+    if (mentionAll === null ? rawMentionsAll(row.raw) : mentionAll) return true;
+    let mentions = row.mentions;
+    if (typeof mentions === 'string') {
+      try { mentions = JSON.parse(mentions); } catch { mentions = []; }
+    }
+    if (!Array.isArray(mentions)) mentions = rawMentions(row.raw);
+    if (!Array.isArray(mentions) || mentions.length === 0) return false;
+    for (const jid of mentions) {
+      const clean = ctx.clean(jid);
+      if (!clean) continue;
+      if (ctx.selfJids.has(clean)) return true;
+      const mapped = this.resolveMappedJid(botId, clean);
+      if (mapped && ctx.selfJids.has(ctx.clean(mapped))) return true;
+    }
+    return false;
+  }
+
+  #unreadMentionCounts(botId, chatJids = null) {
+    const ctx = this.#mentionContext(botId);
+    const counts = new Map();
+    if (ctx.selfJids.size === 0) return counts;
+    let rows;
+    if (Array.isArray(chatJids)) {
+      if (chatJids.length === 0) return counts;
+      const placeholders = chatJids.map(() => '?').join(',');
+      rows = this.#db.prepare(`
+        SELECT chat_jid, mentions, raw FROM messages
+        WHERE bot_id = ? AND from_me = 0 AND deleted = 0 AND is_read = 0 AND chat_jid IN (${placeholders})
+      `).all(botId, ...chatJids);
+    } else {
+      rows = this.#db.prepare(`
+        SELECT chat_jid, mentions, raw FROM messages
+        WHERE bot_id = ? AND from_me = 0 AND deleted = 0 AND is_read = 0
+      `).all(botId);
+    }
+    for (const row of rows) {
+      if (!this.#mentionsSelf(botId, row, ctx)) continue;
+      counts.set(row.chat_jid, (counts.get(row.chat_jid) || 0) + 1);
+    }
+    return counts;
+  }
+
   #enrichRows(rows) {
     const cache = new Map();
+    const mentionContexts = new Map();
+    const mentionContextFor = (botId) => {
+      if (!mentionContexts.has(botId)) mentionContexts.set(botId, this.#mentionContext(botId));
+      return mentionContexts.get(botId);
+    };
     const nameFor = (botId, jid) => {
       const key = `${botId}:${jid}`;
       let name = cache.get(key);
@@ -995,7 +1080,9 @@ export class Store {
           && (entry.sender_id === accountJidFor(row.bot_id)
             || this.resolveMappedJid(row.bot_id, accountJidFor(row.bot_id)) === entry.sender_id)),
       }));
-      next = { ...next, reactions };
+      const mentionsAll = rawMentionsAll(row.raw);
+      const mentionsMe = this.#mentionsSelf(row.bot_id, row, mentionContextFor(row.bot_id), mentionsAll);
+      next = { ...next, reactions, mentions_all: mentionsAll ? 1 : 0, mentions_me: mentionsMe ? 1 : 0 };
       return next;
     });
   }

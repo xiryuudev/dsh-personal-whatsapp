@@ -379,3 +379,58 @@ test('listMedia filters by file name query', () => withStore((store) => {
   assert.deepEqual(store.listMedia(bot, { q: 'PIDATO', kind: 'document', limit: 10 }).messages.map(m => m.id), ['d3', 'd1']);
   assert.equal(store.listMedia(bot, { q: 'tidak-ada' }).messages.length, 0);
 }));
+
+
+test('detects @all and account JID mentions for unread chat and message indicators', () => withStore((store) => {
+  const bot = 'whatsapp_mention000000000000000';
+  const chat = '120363000000000008@g.us';
+  const own = '628000000123@s.whatsapp.net';
+  const ownLid = '555000000123@lid';
+  store.upsertAccount({ botId: bot, name: 'Mention Bot', accountJid: own, authDirectory: 'a' });
+  store.upsertLidMapping(bot, ownLid, own);
+  const base = (id, extra = {}) => ({
+    botId: bot, chatJid: chat, chatKind: 'group', id, fromMe: false, senderId: '111@lid',
+    senderName: 'Alice', timestamp: 1000, receivedAt: 1000, type: 'text', isRead: false, ...extra,
+  });
+  store.recordMessage(base('ALL1', {
+    text: '@all', mentions: null,
+    raw: JSON.stringify({
+      key: { remoteJid: chat, fromMe: false, id: 'ALL1', participant: '111@lid' },
+      message: { extendedTextMessage: { text: '@all', contextInfo: { nonJidMentions: 1 } } },
+    }),
+  }));
+  store.recordMessage(base('MEN1', {
+    text: '@555000000123', mentions: [ownLid],
+    raw: JSON.stringify({
+      key: { remoteJid: chat, fromMe: false, id: 'MEN1', participant: '111@lid' },
+      message: { extendedTextMessage: { text: '@555000000123', contextInfo: { mentionedJid: [ownLid] } } },
+    }),
+  }));
+  store.recordMessage(base('PLAIN1', {
+    text: 'halo semua', mentions: null,
+    raw: JSON.stringify({
+      key: { remoteJid: chat, fromMe: false, id: 'PLAIN1', participant: '111@lid' },
+      message: { conversation: 'halo semua' },
+    }),
+  }));
+  store.recordMessage(base('OWN_AT_ALL', {
+    id: 'OWN_AT_ALL', fromMe: true, text: '@all', mentions: null,
+    raw: JSON.stringify({
+      key: { remoteJid: chat, fromMe: true, id: 'OWN_AT_ALL' },
+      message: { extendedTextMessage: { text: '@all', contextInfo: { nonJidMentions: 1 } } },
+    }),
+  }));
+  const chatRow = store.listChats(bot)[0];
+  assert.equal(chatRow.unreadMentionCount, 2);
+  const messages = store.listMessages(bot, chat, { limit: 20 }).messages;
+  const byId = Object.fromEntries(messages.map(message => [message.id, message]));
+  assert.equal(byId.ALL1.mentionsAll, true);
+  assert.equal(byId.ALL1.mentionsMe, true);
+  assert.equal(byId.MEN1.mentionsAll, false);
+  assert.equal(byId.MEN1.mentionsMe, true);
+  assert.equal(byId.PLAIN1.mentionsMe, false);
+  assert.equal(byId.OWN_AT_ALL.mentionsMe, false);
+  store.markChatRead(bot, chat);
+  assert.equal(store.listChats(bot)[0].unreadMentionCount, 0);
+  assert.equal(store.getMessage(bot, chat, 'MEN1').mentionsMe, true);
+}));

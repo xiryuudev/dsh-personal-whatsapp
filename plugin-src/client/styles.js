@@ -781,6 +781,31 @@ const CSS = String.raw`
   background: rgba(5, 16, 38, 0.9); border: 1px solid rgba(120, 180, 255, 0.2);
 }
 .dpwa-info-member.is-busy { opacity: 0.5; pointer-events: none; }
+/* mention indicators */
+.dpwa-mentioned-badge {
+  display: inline-flex; align-items: center; gap: 4px; margin-bottom: 4px; padding: 1px 8px 1px 4px;
+  border-radius: 999px; width: fit-content; font-size: 9.5px; font-weight: 700; letter-spacing: 0.35px;
+  text-transform: uppercase; color: #fff4d6; background: rgba(232, 196, 122, 0.16);
+  border: 1px solid rgba(232, 196, 122, 0.5); text-shadow: none;
+}
+.dpwa-mentioned-mark {
+  display: grid; place-items: center; width: 13px; height: 13px; border-radius: 50%;
+  background: var(--dpwa-gold); color: #1a1203; font-size: 9px; font-weight: 900;
+}
+.dpwa-msg-row.is-mentioned-me .dpwa-bubble {
+  border-color: rgba(232, 196, 122, 0.78);
+  box-shadow: 0 0 0 1px rgba(232, 196, 122, 0.2), 0 8px 24px rgba(0, 0, 0, 0.34), 0 0 20px rgba(232, 196, 122, 0.14);
+}
+.dpwa-chatitem.has-mention {
+  border-color: rgba(232, 196, 122, 0.58);
+  box-shadow: inset 0 0 0 1px rgba(232, 196, 122, 0.14), 0 0 18px rgba(232, 196, 122, 0.12);
+}
+.dpwa-mention-badge {
+  display: inline-grid; place-items: center; flex: 0 0 auto; min-width: 20px; height: 20px; padding: 0 5px;
+  border-radius: 999px; font-size: 12px; font-weight: 800; line-height: 1; color: #1a1203;
+  background: linear-gradient(160deg, #f4d28c, #d7a84c);
+  box-shadow: 0 0 10px rgba(232, 196, 122, 0.35);
+}
 
 /* ---------- info drawer ---------- */
 .dpwa-drawer-backdrop { position: absolute; inset: 0; z-index: 30; background: rgba(2, 6, 16, 0.55); backdrop-filter: blur(3px); }

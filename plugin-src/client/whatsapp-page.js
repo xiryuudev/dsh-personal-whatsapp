@@ -597,12 +597,14 @@ function AlbumItem({ t, accountId, message, items, parent, isGroup, onOpenMedia 
   ];
   const forwarded = parent?.forwarded === true || items.some(item => item.forwarded === true);
   const fromMe = message.fromMe === true || parent?.fromMe === true;
+  const mentionsMe = !fromMe && (parent?.mentionsMe === true || items.some(item => item.mentionsMe === true));
+  const mentionsAll = parent?.mentionsAll === true || items.some(item => item.mentionsAll === true);
   const read = items.every(item => item.isRead !== false);
   const first = items[0] || message;
   const senderName = parent?.senderName || first?.senderName || '';
   const senderId = parent?.senderId || first?.senderId || '';
   return h('div', {
-    className: cx('dpwa-msg-row', 'is-album', fromMe && 'is-me'),
+    className: cx('dpwa-msg-row', 'is-album', fromMe && 'is-me', mentionsMe && 'is-mentioned-me'),
     'data-album-id': first?.albumParentId || parent?.id || '',
   },
   (!fromMe && isGroup) ? h('div', { className: 'dpwa-msg-sender' },
@@ -611,6 +613,9 @@ function AlbumItem({ t, accountId, message, items, parent, isGroup, onOpenMedia 
     h('div', { className: 'dpwa-bubble dpwa-album-bubble' },
       forwarded ? h('div', { className: 'dpwa-forwarded' },
         h(IconForward, { size: 11 }), h('span', null, t('chat.forwarded'))) : null,
+      mentionsMe ? h('div', { className: 'dpwa-mentioned-badge', title: t('chat.mentionedTitle') },
+        h('span', { className: 'dpwa-mentioned-mark', 'aria-hidden': true }, '@'),
+        h('span', null, mentionsAll ? t('chat.mentionedAll') : t('chat.mentionedYou'))) : null,
       h('div', { className: cx('dpwa-album-grid', `is-count-${Math.min(items.length, 10)}`) },
         items.map(item => h(AlbumTile, { key: item.id, t, accountId, message: item, onOpenMedia }))),
       caption ? h('div', { className: 'dpwa-bubble-text dpwa-album-caption' }, renderWhatsappBlocks(caption, mentions)) : null,
@@ -1024,6 +1029,7 @@ function MessageItem({
   const hasMedia = Boolean(message.media);
   const editable = message.fromMe && message.type === 'text' && !message.deleted;
   const edited = Boolean(message.editedAt) || (message.editCount || 0) > 0;
+  const mentionsMe = message.mentionsMe === true && message.fromMe !== true;
   const reactHideTimerRef = useRef(null);
   const [reactPinned, setReactPinned] = useState(false);
   const pinReact = () => {
@@ -1063,6 +1069,7 @@ function MessageItem({
       reactPinned && 'is-react-hover',
       selecting && 'is-selecting',
       selected && 'is-selected',
+      mentionsMe && 'is-mentioned-me',
     ),
     'data-message-id': message.id,
     ...reactRowHandlers,
@@ -1102,6 +1109,9 @@ function MessageItem({
     h('div', { className: 'dpwa-bubble' },
       message.forwarded ? h('div', { className: 'dpwa-forwarded', title: t('chat.forwardedTitle') },
         h(IconForward, { size: 11 }), h('span', null, t('chat.forwarded'))) : null,
+      mentionsMe ? h('div', { className: 'dpwa-mentioned-badge', title: t('chat.mentionedTitle') },
+        h('span', { className: 'dpwa-mentioned-mark', 'aria-hidden': true }, '@'),
+        h('span', null, message.mentionsAll ? t('chat.mentionedAll') : t('chat.mentionedYou'))) : null,
       message.replyTo ? h('div', {
         className: cx('dpwa-bubble-quote', message.replyTo.id && !message.replyTo.isStatus && 'is-clickable'),
         onClick: () => message.replyTo.id && !message.replyTo.isStatus && onJump?.(message.replyTo.id),
@@ -2366,7 +2376,12 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     key: chat.jid,
     role: 'button',
     tabIndex: 0,
-    className: cx('dpwa-chatitem', selected?.jid === chat.jid && 'is-active', chat.unreadCount > 0 && 'has-unread'),
+    className: cx(
+      'dpwa-chatitem',
+      selected?.jid === chat.jid && 'is-active',
+      chat.unreadCount > 0 && 'has-unread',
+      (chat.unreadMentionCount || 0) > 0 && 'has-mention',
+    ),
     onClick: () => { setMenuJid(null); void openChat(chat); },
     onKeyDown: (event) => {
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void openChat(chat); }
@@ -2382,6 +2397,11 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         h('span', { className: 'dpwa-chatitem-time' }, fmtListTime(chat.lastMessageAt)))),
     h('span', { className: 'dpwa-chatitem-bottom' },
       h('span', { className: 'dpwa-chatitem-preview' }, chat.lastMessagePreview || (chat.kind === 'group' ? t('contacts.group') : shortJid(chat.jid))),
+      (chat.unreadMentionCount || 0) > 0 ? h('span', {
+        className: 'dpwa-mention-badge',
+        title: t('chat.mentionedCount', { count: String(chat.unreadMentionCount) }),
+        'aria-label': t('chat.mentionedCount', { count: String(chat.unreadMentionCount) }),
+      }, '@') : null,
       chat.unreadCount > 0 ? h('span', { className: 'dpwa-unread' }, chat.unreadCount > 99 ? '99+' : String(chat.unreadCount)) : null)),
   h('button', {
     type: 'button',
