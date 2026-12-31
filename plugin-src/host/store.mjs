@@ -253,7 +253,7 @@ function statusFromRow(row, senderName) {
 const RAW_MEDIA_KEYS = ['imageMessage', 'videoMessage', 'audioMessage', 'documentMessage', 'stickerMessage'];
 const RAW_WRAPPERS = [
   'ephemeralMessage', 'viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension',
-  'documentWithCaptionMessage', 'editedMessage', 'associatedChildMessage',
+  'documentWithCaptionMessage', 'editedMessage', 'associatedChildMessage', 'audioStickerMessage',
 ];
 
 function rawMediaPayload(rawText) {

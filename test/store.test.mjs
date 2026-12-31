@@ -258,3 +258,32 @@ test('chat-scoped searchMessages matches text and sender name with reactions', (
   // legacy global search still works
   assert.equal(store.searchMessages(bot, 'dunia').length, 2);
 }));
+
+
+test('audio sticker messages stay previewable', () => withStore((store) => {
+  const bot = 'whatsapp_eeeeeeeeeeeeeeeeeeeeeeee';
+  const chat = '120363000000000002@g.us';
+  const raw = {
+    key: { remoteJid: chat, fromMe: false, id: 'AS1', participant: '1@lid' },
+    message: {
+      audioStickerMessage: {
+        message: {
+          stickerMessage: {
+            url: 'https://mmg.whatsapp.net/sticker.enc',
+            mimetype: 'image/webp',
+            fileLength: '744874',
+            audioMessage: { url: 'https://mmg.whatsapp.net/audio.enc', mimetype: 'audio/ogg' },
+          },
+        },
+      },
+    },
+  };
+  store.recordMessage({
+    botId: bot, chatJid: chat, chatKind: 'group', id: 'AS1', fromMe: false, senderId: '1@lid',
+    timestamp: 1000, receivedAt: 1000, type: 'sticker', text: '', mediaMimetype: 'image/webp', mediaSize: 744874,
+    raw: JSON.stringify(raw), isRead: true,
+  });
+  const message = store.getMessage(bot, chat, 'AS1');
+  assert.equal(message.type, 'sticker');
+  assert.equal(message.media.error, null);
+}));

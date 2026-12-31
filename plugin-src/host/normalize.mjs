@@ -11,6 +11,7 @@ const WRAPPER_KEYS = [
   'documentWithCaptionMessage',
   'editedMessage',
   'associatedChildMessage',
+  'audioStickerMessage',
 ];
 
 const IGNORED_CONTENT_KEYS = new Set([
@@ -338,7 +339,7 @@ export function rawMediaDownloadable(raw) {
   let content = raw.message;
   const wrappers = [
     'ephemeralMessage', 'viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension',
-    'documentWithCaptionMessage', 'editedMessage', 'associatedChildMessage',
+    'documentWithCaptionMessage', 'editedMessage', 'associatedChildMessage', 'audioStickerMessage',
   ];
   for (let depth = 0; depth < 5 && content && typeof content === 'object'; depth += 1) {
     const wrapper = wrappers.find(key => content[key]?.message);

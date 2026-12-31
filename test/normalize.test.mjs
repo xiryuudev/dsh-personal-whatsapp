@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  extensionForMime, normalizeMessage, normalizeStatus, quotedForRow, splitMessageText,
+  extensionForMime, normalizeMessage, normalizeStatus, quotedForRow, rawMediaDownloadable, splitMessageText,
 } from '../plugin-src/host/normalize.mjs';
 import { markdownToWhatsapp } from '../src/channels/whatsapp/whatsapp-markdown.mjs';
 
@@ -219,4 +219,32 @@ test('normalizeStatus ignores protocol revoke echoes and reads real statuses', (
   assert.equal(real.text, 'halo');
   assert.equal(real.senderId, '1@lid');
   assert.equal(real.senderName, 'Bob');
+});
+
+
+test('normalizeMessage unwraps audioStickerMessage stickers with preview media', () => {
+  const raw = {
+    key: { remoteJid: '120363000000000001@g.us', fromMe: false, id: 'AS1', participant: '1@lid' },
+    message: {
+      audioStickerMessage: {
+        message: {
+          stickerMessage: {
+            url: 'https://mmg.whatsapp.net/sticker.enc',
+            directPath: '/v/sticker',
+            mimetype: 'image/webp',
+            fileLength: '744874',
+            isAnimated: true,
+            audioMessage: { url: 'https://mmg.whatsapp.net/audio.enc', mimetype: 'audio/ogg; codecs=opus', fileLength: '50636' },
+          },
+        },
+      },
+    },
+    messageTimestamp: nowSec,
+  };
+  const msg = normalizeMessage(raw, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(msg.type, 'sticker');
+  assert.equal(msg.mediaMimetype, 'image/webp');
+  assert.equal(msg.mediaSize, 744874);
+  assert.equal(msg.mediaError, null);
+  assert.equal(rawMediaDownloadable(raw), true);
 });
