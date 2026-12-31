@@ -171,6 +171,7 @@ export function messageFromRow(row) {
   if (hasMedia && !downloaded && !mediaError && row.raw && !rawMediaAvailable(row.raw)) {
     mediaError = 'media-unavailable';
   }
+  const album = rawAlbumMeta(row.raw);
   return {
     id: row.id,
     botId: row.bot_id,
@@ -200,6 +201,8 @@ export function messageFromRow(row) {
     } : null,
     imported: row.imported === 1,
     forwarded: row.forwarded === 1,
+    albumParentId: album.albumParentId ?? null,
+    albumParent: album.albumParent ?? null,
     isRead: row.is_read === 1,
     deleted: row.deleted === 1,
     editedAt: row.edited_at ? Number(row.edited_at) : null,
@@ -310,6 +313,34 @@ function rawMessageForwarded(rawText) {
     if (context.isForwarded === true || Number(context.forwardingScore) > 0) return true;
   }
   return false;
+}
+
+function rawAlbumMeta(rawText) {
+  if (!rawText) return {};
+  let raw;
+  try { raw = JSON.parse(rawText); } catch { return {}; }
+  let content = raw?.message;
+  for (let depth = 0; depth < 5 && content && typeof content === 'object'; depth += 1) {
+    const wrapper = RAW_WRAPPERS.find(key => content[key]?.message);
+    if (!wrapper) break;
+    content = content[wrapper].message;
+  }
+  if (!content || typeof content !== 'object') return {};
+  if (content.albumMessage && typeof content.albumMessage === 'object') {
+    return {
+      albumParent: {
+        expectedImageCount: Number(content.albumMessage.expectedImageCount) || 0,
+        expectedVideoCount: Number(content.albumMessage.expectedVideoCount) || 0,
+      },
+    };
+  }
+  const association = content.messageContextInfo?.messageAssociation
+    ?? raw?.message?.messageContextInfo?.messageAssociation;
+  if (association && (association.associationType === 'MEDIA_ALBUM' || association.associationType === 1)) {
+    const parentId = association.parentMessageKey?.id;
+    if (typeof parentId === 'string' && parentId) return { albumParentId: parentId };
+  }
+  return {};
 }
 
 function rawMentions(rawText) {

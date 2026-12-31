@@ -572,6 +572,26 @@ const CSS = String.raw`
   border-left: 3px solid var(--dpwa-gold); flex-wrap: wrap;
 }
 .dpwa-reply-banner span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.dpwa-file-banner-multi { flex-direction: column; align-items: stretch; gap: 6px; }
+.dpwa-file-items { display: flex; flex-direction: column; gap: 4px; max-height: 170px; overflow-y: auto; }
+.dpwa-file-item {
+  display: flex; align-items: center; gap: 6px; min-width: 0; padding: 3px 4px; border-radius: 8px;
+  background: rgba(74, 168, 255, 0.08); border: 1px solid rgba(120, 180, 255, 0.14);
+}
+.dpwa-file-thumb {
+  width: 34px; height: 34px; border-radius: 6px; flex: 0 0 auto; object-fit: cover;
+  display: grid; place-items: center; font-size: 15px; background: rgba(4, 14, 32, 0.6);
+  border: 1px solid rgba(120, 180, 255, 0.2);
+}
+.dpwa-file-item-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: #dbeaff; }
+.dpwa-file-kind { width: auto; max-width: 96px; padding: 2px 4px; font-size: 10px; }
+.dpwa-file-ptt { flex: 0 0 auto; font-size: 10px; }
+.dpwa-file-remove {
+  flex: 0 0 auto; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; padding: 0;
+  border: 1px solid rgba(255, 120, 140, 0.25); background: rgba(255, 80, 110, 0.1); color: #ffb3c0; cursor: pointer;
+}
+.dpwa-file-remove:hover { background: rgba(255, 80, 110, 0.22); }
+.dpwa-file-banner-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .dpwa-composer-row { display: flex; align-items: flex-end; gap: 8px; }
 .dpwa-attach-btn { width: 40px; height: 40px; border-radius: 50%; }
 .dpwa-input-pill {
@@ -675,6 +695,30 @@ const CSS = String.raw`
 .dpwa-quick-sub { max-width: 100%; font-size: 10.5px; color: #829fc4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dpwa-quick-empty { padding: 20px; text-align: center; font-size: 12px; color: #8fa9c9; }
 .dpwa-quick-hint { padding: 7px 12px; border-top: 1px solid rgba(120, 180, 255, 0.14); font-size: 10.5px; color: #7d9bbf; }
+
+/* ---------- albums ---------- */
+.dpwa-msg-row.is-album .dpwa-bubble-wrap { width: min(420px, 78%); max-width: 78%; }
+.dpwa-album-bubble { width: 100%; padding: 8px; }
+.dpwa-album-bubble .dpwa-forwarded { margin: 0 0 6px 2px; }
+.dpwa-album-grid { display: grid; gap: 3px; width: 100%; border-radius: 10px; overflow: hidden; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dpwa-album-grid.is-count-1 { grid-template-columns: 1fr; }
+.dpwa-album-grid.is-count-3, .dpwa-album-grid.is-count-5, .dpwa-album-grid.is-count-6,
+.dpwa-album-grid.is-count-7, .dpwa-album-grid.is-count-8, .dpwa-album-grid.is-count-9,
+.dpwa-album-grid.is-count-10 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.dpwa-album-tile {
+  position: relative; aspect-ratio: 1 / 1; min-width: 0; overflow: hidden; cursor: zoom-in;
+  border-radius: 7px; background: rgba(4, 14, 32, 0.62); border: 1px solid rgba(120, 180, 255, 0.18);
+  display: flex; align-items: center; justify-content: center;
+}
+.dpwa-album-tile:hover, .dpwa-album-tile:focus-visible { border-color: rgba(232, 196, 122, 0.55); }
+.dpwa-album-tile.is-unavailable { cursor: default; }
+.dpwa-album-tile-media { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dpwa-album-tile-state { padding: 8px; font-size: 10.5px; color: #a9c4e4; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 5px; }
+.dpwa-album-play {
+  position: absolute; inset: 0; display: grid; place-items: center; font-size: 22px; color: #fff;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8); background: rgba(0, 0, 0, 0.16); pointer-events: none;
+}
+.dpwa-album-caption { margin-top: 6px; padding: 0 2px; }
 
 /* ---------- info drawer ---------- */
 .dpwa-drawer-backdrop { position: absolute; inset: 0; z-index: 30; background: rgba(2, 6, 16, 0.55); backdrop-filter: blur(3px); }
@@ -1220,6 +1264,7 @@ const CSS = String.raw`
   .dpwa-chatlist.has-selection { display: none; }
   .dpwa-thread.is-empty { display: none; }
   .dpwa-bubble-wrap { max-width: 86%; }
+  .dpwa-msg-row.is-album .dpwa-bubble-wrap { width: min(420px, 86%); max-width: 86%; }
   .dpwa-forward-btn { width: 30px; height: 30px; left: calc(100% + 6px); }
   .dpwa-msg-row.is-me .dpwa-forward-btn { right: calc(100% + 6px); }
   .dpwa-thread-head { padding: 8px 10px; }

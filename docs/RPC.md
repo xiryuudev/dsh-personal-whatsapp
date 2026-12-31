@@ -87,6 +87,7 @@ karakter. `replyTo` adalah `id` pesan di chat tersebut.
 | Method | Path | Keterangan |
 |---|---|---|
 | POST | `/accounts/:botId/chats/:jid/media` | Kirim media (JSON base64) |
+| POST | `/accounts/:botId/chats/:jid/album` | Kirim album foto/video `{ "items": [{ "kind": "image", "data": "data:...", "mimetype": "image/png", "fileName": "foto.png" }], "caption": "...", "replyTo": null }` (2–10 item) |
 | GET | `/accounts/:botId/messages/:chatJid/:messageId/media` | Unduh media on-demand (stream binary, header `Content-Type` & `Content-Disposition`) |
 | GET | `/accounts/:botId/media?kind=&limit=60&before=<ms>` | Daftar pesan bermedia |
 

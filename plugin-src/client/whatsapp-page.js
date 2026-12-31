@@ -7,6 +7,7 @@ import { NS } from './locale.js';
 import { EmojiPicker, QUICK_REACTIONS } from './emoji-picker.js';
 import { PanelOrnaments } from './ornaments.js';
 import { parseWhatsappLine, parseWhatsappMessage } from './whatsapp-format.js';
+import { groupMessagesForDisplay, planPendingMedia } from './media-groups.js';
 import {
   IconArchive, IconAttach, IconBack, IconCamera, IconChat, IconChevron, IconCheck, IconClose,
   IconContacts, IconDownload, IconEdit, IconEmoji, IconForward, IconInfo, IconMedia, IconMore, IconPin,
@@ -82,6 +83,14 @@ function fmtBytes(value) {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 function shortJid(jid) { return String(jid ?? '').replace(/@(s\.whatsapp\.net|lid|g\.us|c\.us)$/u, ''); }
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('read-failed'));
+    reader.readAsDataURL(file);
+  });
+}
 function mentionNameMap(mentions) {
   const names = new Map();
   for (const mention of Array.isArray(mentions) ? mentions : []) {
@@ -509,6 +518,72 @@ function MessageMedia({ t, accountId, message, onToast, onOpenMedia }) {
       !unavailable ? h('button', { type: 'button', className: 'dpwa-btn is-small', onClick: download }, t('common.download')) : null));
 }
 
+function AlbumTile({ t, accountId, message, onOpenMedia }) {
+  const media = message.media || {};
+  const path = `/accounts/${accountId}/messages/${encodeURIComponent(message.chatJid)}/${encodeURIComponent(message.id)}/media`;
+  const unavailable = media.error === 'media-unavailable';
+  const isVideo = message.type === 'video';
+  const { ref, url, loading, error, retry } = useMediaUrl(path, { auto: true, available: !unavailable });
+  const open = () => {
+    if (unavailable || !url) return;
+    onOpenMedia?.({
+      accountId, path, type: message.type,
+      name: media.name || `${message.type}-${message.id.slice(0, 6)}`,
+      size: media.size, mimetype: media.mimetype || '',
+    });
+  };
+  return h('div', {
+    className: cx('dpwa-album-tile', unavailable && 'is-unavailable'),
+    ref,
+    role: 'button',
+    tabIndex: 0,
+    title: isVideo ? t('chat.label.video') : t('chat.label.image'),
+    onClick: open,
+    onKeyDown: (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } },
+  },
+  unavailable ? h('div', { className: 'dpwa-album-tile-state' }, t('media.unavailable')) : null,
+  !unavailable && loading ? h('div', { className: 'dpwa-album-tile-state' }, t('common.loading')) : null,
+  !unavailable && error ? h('div', { className: 'dpwa-album-tile-state' },
+    h('span', null, t('media.previewUnavailable')),
+    h('button', {
+      type: 'button', className: 'dpwa-btn is-small',
+      onClick: (event) => { event.stopPropagation(); retry(); },
+    }, t('media.retry'))) : null,
+  url && isVideo ? h('video', { className: 'dpwa-album-tile-media', src: url, muted: true, playsInline: true, preload: 'metadata' }) : null,
+  url && !isVideo ? h('img', { className: 'dpwa-album-tile-media', src: url, alt: media.name || t('chat.label.image') }) : null,
+  url && isVideo ? h('span', { className: 'dpwa-album-play', 'aria-hidden': true }, '▶') : null);
+}
+
+function AlbumItem({ t, accountId, message, items, parent, isGroup, onOpenMedia }) {
+  const caption = items.find(item => item.text && item.text.trim())?.text || parent?.text || '';
+  const mentions = [
+    ...(Array.isArray(parent?.mentions) ? parent.mentions : []),
+    ...items.flatMap(item => (Array.isArray(item.mentions) ? item.mentions : [])),
+  ];
+  const forwarded = parent?.forwarded === true || items.some(item => item.forwarded === true);
+  const fromMe = message.fromMe === true || parent?.fromMe === true;
+  const read = items.every(item => item.isRead !== false);
+  const first = items[0] || message;
+  const senderName = parent?.senderName || first?.senderName || '';
+  const senderId = parent?.senderId || first?.senderId || '';
+  return h('div', {
+    className: cx('dpwa-msg-row', 'is-album', fromMe && 'is-me'),
+    'data-album-id': first?.albumParentId || parent?.id || '',
+  },
+  (!fromMe && isGroup) ? h('div', { className: 'dpwa-msg-sender' },
+    senderName || (senderId ? shortJid(senderId) : t('chat.unknownSender'))) : null,
+  h('div', { className: 'dpwa-bubble-wrap' },
+    h('div', { className: 'dpwa-bubble dpwa-album-bubble' },
+      forwarded ? h('div', { className: 'dpwa-forwarded' },
+        h(IconForward, { size: 11 }), h('span', null, t('chat.forwarded'))) : null,
+      h('div', { className: cx('dpwa-album-grid', `is-count-${Math.min(items.length, 10)}`) },
+        items.map(item => h(AlbumTile, { key: item.id, t, accountId, message: item, onOpenMedia }))),
+      caption ? h('div', { className: 'dpwa-bubble-text dpwa-album-caption' }, renderWhatsappBlocks(caption, mentions)) : null,
+      h('div', { className: 'dpwa-bubble-meta' },
+        h('span', null, fmtTime(message.timestamp)),
+        fromMe ? h('span', { className: 'dpwa-tick' + (read ? ' is-read' : '') }, read ? '✓✓' : '✓') : null))));
+}
+
 function OrnamentDivider({ label, className }) {
   return h('div', { className: cx('dpwa-divider', className) },
     h('span', { className: 'dpwa-divider-line' }),
@@ -794,7 +869,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState(null);
   const [statusReply, setStatusReply] = useState(null);
-  const [pendingFile, setPendingFile] = useState(null);
+  const [pendingFiles, setPendingFiles] = useState([]);
   const [sending, setSending] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [editDraft, setEditDraft] = useState('');
@@ -827,6 +902,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const [reactionBusy, setReactionBusy] = useState(null);
   const listRef = useRef(null);
   const fileInputRef = useRef(null);
+  const pendingSeqRef = useRef(0);
   const composerRef = useRef(null);
   const nearBottomRef = useRef(true);
   const lastScrollTopRef = useRef(0);
@@ -875,7 +951,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     setDraft('');
     setReplyTo(null);
     setStatusReply(null);
-    setPendingFile(null);
+    setPendingFiles([]);
     setEditingId(null);
     setEditDraft('');
     setHistoryOpenId(null);
@@ -911,7 +987,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     setDraft('');
     setReplyTo(null);
     setStatusReply(initialStatusReply || null);
-    setPendingFile(null);
+    setPendingFiles([]);
     setEditingId(null);
     setEditDraft('');
     setHistoryOpenId(null);
@@ -1170,7 +1246,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selected.jid)}/messages?limit=50`);
         if (cancelled) return;
         const list = result.messages || [];
-        const firstUnread = list.find(item => !item.fromMe && !item.isRead);
+        const firstUnread = list.find(item => !item.fromMe && !item.isRead && !item.albumParent);
         scrollTargetRef.current = firstUnread?.id || null;
         setUnreadDividerId(firstUnread?.id || null);
         setMessages(list);
@@ -1373,77 +1449,136 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     }
   }, [account?.botId, selectedJid, loadingOlder, hasMore, messages, onToast, t]);
 
-  const readFile = useCallback((file) => {
-    if (!file) return;
+  const readFiles = useCallback(async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
     if (statusReply) {
       onToast(t('status.replyTextOnly'));
       return;
     }
-    if (file.size > 64 * 1024 * 1024) {
-      onToast(t('errors.dashboard', { message: '> 64 MB' }));
+    const accepted = [];
+    for (const file of files) {
+      if (!file) continue;
+      if (file.size > 64 * 1024 * 1024) {
+        onToast(t('errors.dashboard', { message: '> 64 MB' }));
+        continue;
+      }
+      accepted.push(file);
+    }
+    if (accepted.length === 0) return;
+    const room = Math.max(0, 10 - pendingFiles.length);
+    if (room === 0) {
+      onToast(t('chat.attachLimit'));
       return;
     }
-    const type = String(file.type || 'application/octet-stream');
-    const fallbackName = type.startsWith('image/') ? 'pasted-image.png'
-      : type.startsWith('video/') ? 'pasted-video.mp4'
-        : type.startsWith('audio/') ? 'pasted-audio.mp3' : 'pasted-file';
-    const reader = new FileReader();
-    reader.onload = () => {
-      setPendingFile({
-        name: file.name || fallbackName,
-        mime: type,
-        size: file.size,
-        kind: defaultKindForFile(file),
-        ptt: false,
-        dataUrl: String(reader.result || ''),
-      });
-    };
-    reader.onerror = () => onToast(t('common.error'));
-    reader.readAsDataURL(file);
-  }, [onToast, t, statusReply]);
+    if (accepted.length > room) onToast(t('chat.attachLimit'));
+    const selected = accepted.slice(0, room);
+    try {
+      const prepared = await Promise.all(selected.map(async (file, index) => {
+        const type = String(file.type || 'application/octet-stream');
+        const fallbackName = type.startsWith('image/') ? `pasted-image-${index + 1}.png`
+          : type.startsWith('video/') ? `pasted-video-${index + 1}.mp4`
+            : type.startsWith('audio/') ? `pasted-audio-${index + 1}.mp3` : `pasted-file-${index + 1}`;
+        const dataUrl = await readFileAsDataUrl(file);
+        pendingSeqRef.current += 1;
+        return {
+          id: `pending-${pendingSeqRef.current}`,
+          name: file.name || fallbackName,
+          mime: type,
+          size: file.size,
+          kind: defaultKindForFile(file),
+          ptt: false,
+          dataUrl,
+        };
+      }));
+      setPendingFiles(previous => [...previous, ...prepared].slice(0, 10));
+    } catch {
+      onToast(t('common.error'));
+    }
+  }, [onToast, pendingFiles.length, statusReply, t]);
 
   const handleFile = useCallback((event) => {
-    const file = event.target.files?.[0];
+    const files = Array.from(event.target.files || []);
     event.target.value = '';
-    readFile(file);
-  }, [readFile]);
+    void readFiles(files);
+  }, [readFiles]);
 
   const handlePaste = useCallback((event) => {
     const clipboard = event.clipboardData;
     if (!clipboard) return;
-    let file = clipboard.files && clipboard.files[0] ? clipboard.files[0] : null;
-    if (!file && clipboard.items) {
+    const files = [];
+    if (clipboard.files?.length) files.push(...Array.from(clipboard.files));
+    else if (clipboard.items) {
       for (const item of clipboard.items) {
         if (item.kind === 'file') {
-          file = item.getAsFile();
-          if (file) break;
+          const file = item.getAsFile();
+          if (file) files.push(file);
         }
       }
     }
-    if (!file) return;
+    if (files.length === 0) return;
     event.preventDefault();
-    readFile(file);
-  }, [readFile]);
+    void readFiles(files);
+  }, [readFiles]);
 
   const send = useCallback(async () => {
     if (!account || !selectedJid || sending) return;
     const text = draft;
-    if (!pendingFile && !text.trim()) return;
+    const files = pendingFiles;
+    if (files.length === 0 && !text.trim()) return;
+    if (files.length > 0 && statusReply) {
+      onToast(t('status.replyTextOnly'));
+      return;
+    }
     setSending(true);
+    let sentFiles = 0;
     try {
-      if (pendingFile) {
-        await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/media`, {
-          method: 'POST',
-          body: {
-            kind: pendingFile.kind,
-            data: pendingFile.dataUrl,
-            mimetype: pendingFile.mime,
-            fileName: pendingFile.name,
-            caption: text,
-            replyTo: replyTo?.id ?? null,
-            ptt: pendingFile.kind === 'audio' ? pendingFile.ptt === true : false,
-          },
-        });
+      if (files.length > 0) {
+        const ops = planPendingMedia(files);
+        for (let opIndex = 0; opIndex < ops.length; opIndex += 1) {
+          const op = ops[opIndex];
+          const first = opIndex === 0;
+          const caption = first ? text : '';
+          const replyId = first ? (replyTo?.id ?? null) : null;
+          if (op.type === 'album') {
+            await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/album`, {
+              method: 'POST',
+              body: {
+                items: op.files.map(file => ({
+                  kind: file.kind,
+                  data: file.dataUrl,
+                  mimetype: file.mime,
+                  fileName: file.name,
+                })),
+                caption,
+                replyTo: replyId,
+              },
+            });
+          } else {
+            const file = op.files[0];
+            await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/media`, {
+              method: 'POST',
+              body: {
+                kind: file.kind,
+                data: file.dataUrl,
+                mimetype: file.mime,
+                fileName: file.name,
+                caption,
+                replyTo: replyId,
+                ptt: file.kind === 'audio' ? file.ptt === true : false,
+              },
+            });
+          }
+          sentFiles += op.files.length;
+          if (first) {
+            setDraft('');
+            setReplyTo(null);
+            setStatusReply(null);
+            setMentionState(null);
+            setPendingMentions([]);
+          }
+        }
+        setPendingFiles([]);
       } else if (statusReply) {
         const result = await api.request(`/accounts/${account.botId}/statuses/${encodeURIComponent(statusReply.id)}/reply`, {
           method: 'POST', body: { text },
@@ -1451,19 +1586,23 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         if (result?.chatJid) {
           setSelected(previous => (previous ? { ...previous, jid: result.chatJid } : previous));
         }
+        setDraft('');
+        setReplyTo(null);
+        setStatusReply(null);
+        setMentionState(null);
+        setPendingMentions([]);
       } else {
         const activeMentions = pendingMentions.filter(jid => text.includes(`@${String(jid).split('@')[0]}`));
         await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages`, {
           method: 'POST',
           body: { text, replyTo: replyTo?.id ?? null, mentions: activeMentions.length > 0 ? activeMentions : null },
         });
+        setDraft('');
+        setReplyTo(null);
+        setStatusReply(null);
+        setMentionState(null);
+        setPendingMentions([]);
       }
-      setDraft('');
-      setPendingFile(null);
-      setReplyTo(null);
-      setStatusReply(null);
-      setMentionState(null);
-      setPendingMentions([]);
       nearBottomRef.current = true;
       await loadLatest(false);
       void loadChats(true);
@@ -1471,11 +1610,16 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         method: 'POST', body: { state: 'paused' },
       }).catch(() => undefined);
     } catch (cause) {
+      if (sentFiles > 0) {
+        setPendingFiles(previous => previous.slice(sentFiles));
+        void loadLatest(true);
+        void loadChats(true);
+      }
       onToast(cause?.message || t('common.error'));
     } finally {
       setSending(false);
     }
-  }, [account?.botId, selectedJid, sending, draft, pendingFile, replyTo, statusReply, pendingMentions, loadLatest, loadChats, onToast, t]);
+  }, [account?.botId, selectedJid, sending, draft, pendingFiles, replyTo, statusReply, pendingMentions, loadLatest, loadChats, onToast, t]);
 
   const deleteMessage = useCallback(async (message) => {
     if (!account || !selectedJid) return;
@@ -1673,20 +1817,36 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     const nodes = [];
     let lastDay = '';
     let dividerShown = false;
-    for (const [index, message] of visibleMessages.entries()) {
-      const day = fmtDay(message.timestamp, t);
+    const displayEntries = groupMessagesForDisplay(visibleMessages, { searchActive });
+    for (const [index, entry] of displayEntries.entries()) {
+      const { message } = entry;
+      const stamp = entry.timestamp ?? message.timestamp;
+      const day = fmtDay(stamp, t);
       if (day !== lastDay) {
-        nodes.push(h(OrnamentDivider, { key: `day-${day}-${message.id}`, label: day, className: 'is-date' }));
+        nodes.push(h(OrnamentDivider, { key: `day-${day}-${entry.key}`, label: day, className: 'is-date' }));
         lastDay = day;
       }
       const showDivider = !searchActive && !dividerShown && (
-        (unreadDividerId && message.id === unreadDividerId)
+        (unreadDividerId && entry.ids.includes(unreadDividerId))
         || (!unreadDividerId && index === 0 && unreadCountAtOpen > 0)
       );
       if (showDivider) {
         dividerShown = true;
         nodes.push(h('div', { key: 'unread-divider', className: 'dpwa-unread-divider' },
           h('span', null, t('chat.unreadDivider', { count: String(unreadCountAtOpen || 1) }))));
+      }
+      if (entry.albumItems) {
+        nodes.push(h(AlbumItem, {
+          key: entry.key,
+          t,
+          accountId: account.botId,
+          message,
+          items: entry.albumItems,
+          parent: entry.albumParent,
+          isGroup,
+          onOpenMedia,
+        }));
+        continue;
       }
       nodes.push(h(MessageItem, {
         key: message.id,
@@ -2000,21 +2160,41 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
           replyTo ? h('div', { className: 'dpwa-reply-banner' },
             h('span', null, `${t('chat.replyingTo')}: ${replyTo.text || replyTo.id}`),
             h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => setReplyTo(null) }, t('chat.cancelReply'))) : null,
-          pendingFile ? h('div', { className: 'dpwa-file-banner' },
-            h('span', null, `${t('chat.file')}: ${pendingFile.name} (${fmtBytes(pendingFile.size)})`),
-            h('label', { className: 'dpwa-small' }, `${t('chat.kind')} `,
-              h('select', {
-                className: 'dpwa-select',
-                value: pendingFile.kind,
-                onChange: event => setPendingFile(previous => ({ ...previous, kind: event.target.value })),
-              }, MEDIA_KINDS.map(kind => h('option', { key: kind, value: kind }, t(`chat.label.${kind}`))))),
-            pendingFile.kind === 'audio' ? h('label', { className: 'dpwa-small' },
-              h('input', {
-                type: 'checkbox',
-                checked: pendingFile.ptt === true,
-                onChange: event => setPendingFile(previous => ({ ...previous, ptt: event.target.checked })),
-              }), ` ${t('chat.voiceNote')}`) : null,
-            h('button', { type: 'button', className: 'dpwa-btn is-ghost is-small', onClick: () => setPendingFile(null) }, t('common.cancel'))) : null,
+          pendingFiles.length > 0 ? h('div', { className: 'dpwa-file-banner dpwa-file-banner-multi' },
+            h('div', { className: 'dpwa-file-items' },
+              pendingFiles.map(file => h('div', { key: file.id, className: 'dpwa-file-item' },
+                (file.kind === 'image' || file.kind === 'video') && file.dataUrl
+                  ? h('img', { className: 'dpwa-file-thumb', src: file.dataUrl, alt: '' })
+                  : h('span', { className: 'dpwa-file-thumb dpwa-file-icon', 'aria-hidden': true },
+                    file.kind === 'audio' ? '🎵' : file.kind === 'sticker' ? '🩵' : '📎'),
+                h('span', { className: 'dpwa-file-item-name', title: file.name }, `${file.name} (${fmtBytes(file.size)})`),
+                h('select', {
+                  className: 'dpwa-select dpwa-file-kind',
+                  value: file.kind,
+                  disabled: sending,
+                  'aria-label': t('chat.kind'),
+                  onChange: event => setPendingFiles(previous => previous.map(entry => (
+                    entry.id === file.id ? { ...entry, kind: event.target.value } : entry))),
+                }, MEDIA_KINDS.map(kind => h('option', { key: kind, value: kind }, t(`chat.label.${kind}`)))),
+                file.kind === 'audio' ? h('label', { className: 'dpwa-small dpwa-file-ptt' },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: file.ptt === true,
+                    disabled: sending,
+                    onChange: event => setPendingFiles(previous => previous.map(entry => (
+                      entry.id === file.id ? { ...entry, ptt: event.target.checked } : entry))),
+                  }), ` ${t('chat.voiceNote')}`) : null,
+                h('button', {
+                  type: 'button', className: 'dpwa-file-remove', title: t('common.delete'), 'aria-label': t('common.delete'),
+                  disabled: sending,
+                  onClick: () => setPendingFiles(previous => previous.filter(entry => entry.id !== file.id)),
+                }, h(IconClose, { size: 13 })))),
+            h('div', { className: 'dpwa-file-banner-foot' },
+              h('span', { className: 'dpwa-small' }, `${pendingFiles.length} ${t('chat.attachments')}`),
+              h('button', {
+                type: 'button', className: 'dpwa-btn is-ghost is-small',
+                disabled: sending, onClick: () => setPendingFiles([]),
+              }, t('common.cancel'))))) : null,
           emojiMode ? h('div', { className: 'dpwa-emoji-popover' },
             h(EmojiPicker, {
               t,
@@ -2025,7 +2205,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
             })) : null,
           mentionPopup,
           h('div', { className: 'dpwa-composer-row' },
-            h('input', { type: 'file', ref: fileInputRef, style: { display: 'none' }, onChange: handleFile }),
+            h('input', { type: 'file', ref: fileInputRef, style: { display: 'none' }, multiple: true, onChange: handleFile }),
             h('button', {
               type: 'button', className: 'dpwa-iconbtn dpwa-attach-btn', title: t('chat.attach'), 'aria-label': t('chat.attach'),
               disabled: !connected || sending,
@@ -2086,7 +2266,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
               }, h(IconEmoji, { size: 19 }))),
             h('button', {
               type: 'button', className: 'dpwa-send', title: t('chat.send'), 'aria-label': t('chat.send'),
-              disabled: !connected || sending || (!draft.trim() && !pendingFile),
+              disabled: !connected || sending || (!draft.trim() && pendingFiles.length === 0),
               onClick: () => void send(),
             }, sending ? h('span', { className: 'dpwa-send-spinner', 'aria-hidden': true }) : h(IconSend, { size: 19 })))))),
     quickOverlay,

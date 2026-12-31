@@ -7,6 +7,7 @@ export const TOKEN_PATH = '/api/personal-whatsapp/token';
 export const V1_PREFIX = '/api/personal-whatsapp/v1';
 const MAX_JSON_BYTES = 1024 * 1024;
 const MAX_MEDIA_BODY_BYTES = 96 * 1024 * 1024;
+const MAX_ALBUM_BODY_BYTES = 192 * 1024 * 1024;
 
 function jsonResponse(res, status, value, headers = {}) {
   if (res.writableEnded || res.destroyed) return;
@@ -268,6 +269,12 @@ export function createV1Handler({ service, settings, logger = console }) {
           if (method !== 'POST') return methodNotAllowed(res, 'POST');
           const payload = await readJson(req, MAX_MEDIA_BODY_BYTES);
           jsonResponse(res, 200, await service.sendMedia(botId, chatJid, payload));
+          return;
+        }
+        if (seg[4] === 'album' && seg.length === 5) {
+          if (method !== 'POST') return methodNotAllowed(res, 'POST');
+          const payload = await readJson(req, MAX_ALBUM_BODY_BYTES);
+          jsonResponse(res, 200, await service.sendAlbum(botId, chatJid, payload));
           return;
         }
         if (seg[4] === 'read' && seg.length === 5) {

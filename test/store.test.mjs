@@ -303,3 +303,57 @@ test('store persists forwarded flag on messages', () => withStore((store) => {
   assert.equal(store.getMessage(bot, chat, 'FWD1').forwarded, true);
   assert.equal(store.getMessage(bot, chat, 'PLAIN1').forwarded, false);
 }));
+
+
+test('messageFromRow exposes album parent and child metadata from raw payloads', () => withStore((store) => {
+  const bot = 'whatsapp_album0000000000000000';
+  const chat = '120363000000000009@g.us';
+  const parentId = 'ALBUM_PARENT_1';
+  const parentRaw = { key: { remoteJid: chat, fromMe: false, id: parentId }, message: { albumMessage: { expectedImageCount: 2, expectedVideoCount: 1 } } };
+  store.recordMessage({
+    botId: bot, chatJid: chat, chatKind: 'group', id: parentId, fromMe: false, senderId: '1@lid',
+    timestamp: 1000, receivedAt: 1000, type: 'other', text: '', raw: JSON.stringify(parentRaw), isRead: true,
+  });
+  for (const [id, type, ts] of [['ALBUM_IMG_1', 'image', 1000], ['ALBUM_IMG_2', 'image', 1000], ['ALBUM_VID_1', 'video', 1001]]) {
+    const raw = {
+      key: { remoteJid: chat, fromMe: false, id, participant: '1@lid' },
+      message: {
+        [`${type}Message`]: { mimetype: type === 'image' ? 'image/jpeg' : 'video/mp4' },
+        messageContextInfo: {
+          messageAssociation: {
+            associationType: 'MEDIA_ALBUM',
+            parentMessageKey: { remoteJid: chat, fromMe: false, id: parentId },
+          },
+        },
+      },
+    };
+    store.recordMessage({
+      botId: bot, chatJid: chat, chatKind: 'group', id, fromMe: false, senderId: '1@lid',
+      timestamp: ts, receivedAt: ts, type, text: '', raw: JSON.stringify(raw), isRead: true,
+    });
+  }
+  const hdRaw = {
+    key: { remoteJid: chat, fromMe: false, id: 'HD_CHILD' },
+    message: {
+      imageMessage: { mimetype: 'image/jpeg' },
+      messageContextInfo: {
+        messageAssociation: {
+          associationType: 'HD_IMAGE_DUAL_UPLOAD',
+          parentMessageKey: { remoteJid: chat, fromMe: true, id: 'HD_PARENT' },
+        },
+      },
+    },
+  };
+  store.recordMessage({
+    botId: bot, chatJid: chat, chatKind: 'group', id: 'HD_CHILD', fromMe: false, senderId: '1@lid',
+    timestamp: 1002, receivedAt: 1002, type: 'image', text: '', raw: JSON.stringify(hdRaw), isRead: true,
+  });
+  const listed = store.listMessages(bot, chat, { limit: 20 }).messages;
+  const parent = listed.find(message => message.id === parentId);
+  assert.deepEqual(parent.albumParent, { expectedImageCount: 2, expectedVideoCount: 1 });
+  assert.equal(parent.albumParentId, null);
+  const child = listed.find(message => message.id === 'ALBUM_IMG_1');
+  assert.equal(child.albumParentId, parentId);
+  assert.equal(child.albumParent, null);
+  assert.equal(listed.find(message => message.id === 'HD_CHILD').albumParentId, null);
+}));

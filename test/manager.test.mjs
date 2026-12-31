@@ -25,9 +25,24 @@ function makeSessionFactory(identity, onCreate, profiles = {}) {
       ev: { on(event, fn) { state.handlers[event] = fn; } },
       sendMessage: async (jid, content, options) => {
         state.calls.push({ type: 'send', jid, content, options });
+        let message = content;
+        if (content?.album) {
+          message = { albumMessage: content.album };
+        } else if (content?.association) {
+          const { association, ...rest } = content;
+          message = {
+            ...rest,
+            messageContextInfo: {
+              messageAssociation: {
+                associationType: association.type,
+                parentMessageKey: association.parent?.key ?? association.parent,
+              },
+            },
+          };
+        }
         return {
           key: { remoteJid: jid, fromMe: true, id: `SENT${state.calls.length}` },
-          message: content,
+          message,
           messageTimestamp: nowSec,
           status: 1,
         };
@@ -161,6 +176,41 @@ test('manager connects, stores incoming, enforces read rules, sends, downloads m
       assert.equal(forwardedRow.type, 'text');
       assert.equal(forwardedRow.from_me, 1);
       await assert.rejects(() => manager.forwardMessage(botId, chatJid, 'IN1', {}), /Tujuan forward/);
+
+      // send album sends parent then associated children and stores album metadata
+      const albumSent = await manager.sendAlbum(botId, chatJid, {
+        items: [
+          { kind: 'image', buffer: Buffer.from('ALBUMIMG1'), mimetype: 'image/png', fileName: 'a.png' },
+          { kind: 'image', buffer: Buffer.from('ALBUMIMG2'), mimetype: 'image/png', fileName: 'b.png' },
+          { kind: 'video', buffer: Buffer.from('ALBUMVID'), mimetype: 'video/mp4', fileName: 'c.mp4' },
+        ],
+        caption: 'album caption',
+        replyTo: 'IN1',
+      });
+      assert.equal(albumSent.messages.length, 3);
+      assert.ok(albumSent.albumId);
+      const albumCalls = sessions[0].state.calls.filter(call => call.type === 'send').slice(-4);
+      const parentCall = albumCalls.find(call => call.content?.album);
+      assert.deepEqual(parentCall.content, { album: { expectedImageCount: 2, expectedVideoCount: 1 } });
+      assert.equal(parentCall.options.quoted.key.id, 'IN1');
+      const childCalls = albumCalls.filter(call => call.content?.association?.type === 'MEDIA_ALBUM');
+      assert.equal(childCalls.length, 3);
+      assert.equal(childCalls[0].content.caption, 'album caption');
+      assert.equal(childCalls[1].content.caption, undefined);
+      assert.equal(childCalls[2].content.caption, undefined);
+      assert.equal(childCalls[0].content.image.toString(), 'ALBUMIMG1');
+      assert.equal(childCalls[2].content.video.toString(), 'ALBUMVID');
+      for (const message of albumSent.messages) {
+        assert.equal(message.albumParentId, albumSent.albumId);
+        assert.equal(message.fromMe, true);
+        assert.equal(message.media.downloaded, true);
+      }
+      assert.equal(albumSent.messages[0].text, 'album caption');
+      assert.equal(albumSent.messages[2].media.mimetype, 'video/mp4');
+      assert.deepEqual(store.getMessage(botId, chatJid, albumSent.albumId).albumParent, {
+        expectedImageCount: 2, expectedVideoCount: 1,
+      });
+      await assert.rejects(() => manager.sendAlbum(botId, chatJid, { items: [{ kind: 'image', buffer: Buffer.from('X') }] }), /2 sampai 10/);
 
       // send media caches file
       const sentImage = await manager.sendMedia(botId, chatJid, {

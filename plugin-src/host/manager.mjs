@@ -1329,19 +1329,7 @@ export class WhatsappManager {
     const pending = sock.sendMessage(chatJid, content, options);
     const result = await withTimeout(pending, 120_000, 'Pengiriman media ke WhatsApp timeout');
     const messageId = result?.key?.id ?? randomBytes(10).toString('hex').toUpperCase();
-    const ext = kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'sticker'
-      ? extensionForMime(cleanMime) : extensionForMime(cleanMime, name);
-    const folder = join(this.#mediaRoot, botId, safeSegment(chatJid, 'chat'));
-    hardenDir(dirname(folder));
-    const absPath = join(folder, `${safeSegment(messageId, 'media')}${ext}`);
-    let mediaPath = null;
-    try {
-      mkdirSync(folder, { recursive: true, mode: 0o700 });
-      writeFileSync(absPath, buffer, { mode: 0o600 });
-      mediaPath = absPath.slice(this.#dataDir.length + 1).split(sep).join('/');
-    } catch (error) {
-      this.#logger.warn?.(`[personal-whatsapp] failed to cache sent media: ${error?.message ?? error}`);
-    }
+    const mediaPath = this.#cacheMediaBuffer(botId, chatJid, messageId, kind, buffer, cleanMime, name);
     const stored = await this.#storeSent(botId, rt, chatJid, result, {
       type: kind,
       text: kind === 'audio' || kind === 'sticker' ? '' : captionText,
@@ -1353,6 +1341,80 @@ export class WhatsappManager {
       mediaPath,
     });
     return { message: stored, id: messageId };
+  }
+
+  #cacheMediaBuffer(botId, chatJid, messageId, kind, buffer, mimetype, name = '') {
+    const ext = kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'sticker'
+      ? extensionForMime(mimetype) : extensionForMime(mimetype, name);
+    const folder = join(this.#mediaRoot, botId, safeSegment(chatJid, 'chat'));
+    hardenDir(dirname(folder));
+    const absPath = join(folder, `${safeSegment(messageId, 'media')}${ext}`);
+    try {
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      writeFileSync(absPath, buffer, { mode: 0o600 });
+      return absPath.slice(this.#dataDir.length + 1).split(sep).join('/');
+    } catch (error) {
+      this.#logger.warn?.(`[personal-whatsapp] failed to cache sent media: ${error?.message ?? error}`);
+      return null;
+    }
+  }
+
+  async sendAlbum(botId, chatJid, { items = [], caption = '', replyTo = null } = {}) {
+    if (!Array.isArray(items) || items.length < 2 || items.length > 10) {
+      throw badRequest('Album harus berisi 2 sampai 10 media', 'invalid-album');
+    }
+    if (!JID_PATTERN.test(chatJid)) throw badRequest('chatJid tidak valid', 'invalid-target');
+    chatJid = this.#store.canonicalChatJid(botId, chatJid);
+    const prepared = items.map((item) => {
+      if (!item || (item.kind !== 'image' && item.kind !== 'video')) {
+        throw badRequest('Album hanya mendukung foto dan video', 'invalid-album-kind');
+      }
+      if (!Buffer.isBuffer(item.buffer) || item.buffer.length === 0) throw badRequest('Data media kosong');
+      const cleanMime = typeof item.mimetype === 'string' && item.mimetype.trim()
+        ? item.mimetype.trim().split(';')[0]
+        : (item.kind === 'image' ? 'image/jpeg' : 'video/mp4');
+      return {
+        kind: item.kind,
+        buffer: item.buffer,
+        mimetype: cleanMime,
+        fileName: safeFileName(item.fileName, `${item.kind}${extensionForMime(cleanMime)}`),
+      };
+    });
+    const { rt, sock } = this.#requireConnected(botId);
+    const quoted = this.#quoteFor(botId, chatJid, replyTo);
+    const captionText = typeof caption === 'string' ? caption : '';
+    const imageCount = prepared.filter(item => item.kind === 'image').length;
+    const videoCount = prepared.length - imageCount;
+    const parent = await withTimeout(
+      sock.sendMessage(chatJid, { album: { expectedImageCount: imageCount, expectedVideoCount: videoCount } }, quoted ? { quoted } : {}),
+      120_000, 'Pengiriman album ke WhatsApp timeout',
+    );
+    if (!parent?.key?.id) throw upstream('Gagal mengirim album ke WhatsApp', 'album-failed');
+    await this.#storeSent(botId, rt, chatJid, parent, { type: 'other', text: '' });
+    const messages = [];
+    for (const [index, item] of prepared.entries()) {
+      const content = item.kind === 'image'
+        ? { image: item.buffer, mimetype: item.mimetype, ...(index === 0 && captionText ? { caption: captionText } : {}) }
+        : { video: item.buffer, mimetype: item.mimetype, ...(index === 0 && captionText ? { caption: captionText } : {}) };
+      content.association = { type: 'MEDIA_ALBUM', parent };
+      const result = await withTimeout(
+        sock.sendMessage(chatJid, content, { mediaUploadTimeoutMs: 120_000 }),
+        120_000, 'Pengiriman media album ke WhatsApp timeout',
+      );
+      const messageId = result?.key?.id ?? randomBytes(10).toString('hex').toUpperCase();
+      const mediaPath = this.#cacheMediaBuffer(botId, chatJid, messageId, item.kind, item.buffer, item.mimetype, item.fileName);
+      const stored = await this.#storeSent(botId, rt, chatJid, result, {
+        type: item.kind,
+        text: index === 0 ? captionText : '',
+        mimetype: item.mimetype,
+        size: item.buffer.length,
+        name: null,
+        ptt: false,
+        mediaPath,
+      });
+      if (stored) messages.push(stored);
+    }
+    return { messages, ids: messages.map(message => message.id), albumId: parent.key.id };
   }
 
   async markRead(botId, chatJid, { messageIds = null } = {}) {

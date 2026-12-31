@@ -208,6 +208,42 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       });
     },
 
+    async sendAlbum(botId, chatJid, payload) {
+      requireAccount(botId);
+      requireChatJid(chatJid);
+      if (!isRecord(payload)) throw badRequest('Body harus berupa objek JSON');
+      const { items, caption = '', replyTo = null } = payload;
+      if (!Array.isArray(items) || items.length < 2 || items.length > 10) {
+        throw badRequest('Album harus berisi 2 sampai 10 media', 'invalid-album');
+      }
+      const media = items.map((item) => {
+        if (!isRecord(item)) throw badRequest('Item album tidak valid', 'invalid-album');
+        const { kind, data, mimetype = '', fileName = '' } = item;
+        if (kind !== 'image' && kind !== 'video') {
+          throw badRequest('Album hanya mendukung foto dan video', 'invalid-album-kind');
+        }
+        if (Buffer.byteLength(String(data ?? ''), 'base64') > 64 * 1024 * 1024) {
+          throw new AppError(413, 'payload-too-large', 'Ukuran media melebihi 64 MB');
+        }
+        const buffer = decodeDataUrlOrBase64(data);
+        if (buffer.length === 0) throw badRequest('Data media kosong');
+        if (buffer.length > 64 * 1024 * 1024) {
+          throw new AppError(413, 'payload-too-large', 'Ukuran media melebihi 64 MB');
+        }
+        return {
+          kind,
+          buffer,
+          mimetype: typeof mimetype === 'string' ? mimetype : '',
+          fileName: typeof fileName === 'string' ? fileName : '',
+        };
+      });
+      return manager.sendAlbum(botId, chatJid, {
+        items: media,
+        caption: typeof caption === 'string' ? caption : '',
+        replyTo: typeof replyTo === 'string' && replyTo ? replyTo : null,
+      });
+    },
+
     async editMessage(botId, chatJid, messageId, payload) {
       requireAccount(botId);
       requireChatJid(chatJid);
