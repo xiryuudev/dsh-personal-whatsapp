@@ -358,7 +358,7 @@ const CSS = String.raw`
 .dpwa-search-count { font-size: 10.5px; color: var(--dpwa-gold); white-space: nowrap; }
 .dpwa-messages {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; position: relative; z-index: 2;
-  padding: 16px 48px 12px 22px; display: flex; flex-direction: column; gap: 10px;
+  padding: 16px 22px 12px; display: flex; flex-direction: column; gap: 10px;
 }
 .dpwa-thread-empty {
   margin: auto; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center;
@@ -519,6 +519,7 @@ const CSS = String.raw`
   opacity: 0; pointer-events: none; transform: translateY(-50%) scale(0.86);
   transition: opacity 0.14s ease, transform 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
 }
+.dpwa-msg-row.is-me .dpwa-forward-btn { left: auto; right: calc(100% + 8px); }
 .dpwa-msg-row:hover .dpwa-forward-btn, .dpwa-msg-row:focus-within .dpwa-forward-btn {
   opacity: 1; pointer-events: auto; transform: translateY(-50%) scale(1);
 }
@@ -1220,8 +1221,9 @@ const CSS = String.raw`
   .dpwa-thread.is-empty { display: none; }
   .dpwa-bubble-wrap { max-width: 86%; }
   .dpwa-forward-btn { width: 30px; height: 30px; left: calc(100% + 6px); }
+  .dpwa-msg-row.is-me .dpwa-forward-btn { right: calc(100% + 6px); }
   .dpwa-thread-head { padding: 8px 10px; }
-  .dpwa-messages { padding: 12px 42px 10px 10px; }
+  .dpwa-messages { padding: 12px 10px 10px; }
   .dpwa-composer { padding: 8px 10px 10px; }
   .dpwa-emoji-grid { grid-template-columns: repeat(8, minmax(0, 1fr)); }
   .dpwa-emoji-popover { right: 8px; width: calc(100% - 16px); }
