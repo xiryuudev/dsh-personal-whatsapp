@@ -6,6 +6,7 @@ import { api } from './api.js';
 import { NS } from './locale.js';
 import { EmojiPicker, QUICK_REACTIONS } from './emoji-picker.js';
 import { PanelOrnaments } from './ornaments.js';
+import { parseWhatsappLine, parseWhatsappMessage } from './whatsapp-format.js';
 import {
   IconArchive, IconAttach, IconBack, IconCamera, IconChat, IconChevron, IconCheck, IconClose,
   IconContacts, IconDownload, IconEdit, IconEmoji, IconForward, IconInfo, IconMedia, IconMore, IconPin,
@@ -81,9 +82,7 @@ function fmtBytes(value) {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 function shortJid(jid) { return String(jid ?? '').replace(/@(s\.whatsapp\.net|lid|g\.us|c\.us)$/u, ''); }
-function renderMentions(text, mentions) {
-  const content = String(text ?? '');
-  if (!content) return content;
+function mentionNameMap(mentions) {
   const names = new Map();
   for (const mention of Array.isArray(mentions) ? mentions : []) {
     if (!mention || typeof mention !== 'object') continue;
@@ -94,38 +93,65 @@ function renderMentions(text, mentions) {
       : [String(mention.jid || '').split('@')[0]];
     for (const user of users) if (user) names.set(String(user), name);
   }
-  const parts = [];
-  let lastIndex = 0;
-  let key = 0;
-  const pattern = /@(\d{5,20})|(https?:\/\/[^\s<>"']+|www\.[^\s<>"']+)/gi;
-  let match;
-  while ((match = pattern.exec(content)) !== null) {
-    if (match[1]) {
-      const name = names.get(match[1]);
-      if (!name) continue;
-      if (match.index > lastIndex) parts.push(content.slice(lastIndex, match.index));
-      parts.push(h('span', { key: `mention-${key++}`, className: 'dpwa-mention' }, `@${name}`));
-      lastIndex = match.index + match[0].length;
-      continue;
+  return names;
+}
+
+function renderInlineNodes(nodes, names, prefix) {
+  return nodes.map((node, index) => {
+    const key = `${prefix}-${index}`;
+    if (node.type === 'url') {
+      return h('a', {
+        key, className: 'dpwa-link', href: node.href, target: '_blank', rel: 'noopener noreferrer',
+      }, node.value);
     }
-    const raw = match[2];
-    const trimmed = raw.replace(/[.,;:!?)\]}]+$/u, '');
-    const trailing = raw.slice(trimmed.length);
-    const href = /^www\./i.test(trimmed) ? `https://${trimmed}` : trimmed;
-    if (match.index > lastIndex) parts.push(content.slice(lastIndex, match.index));
-    parts.push(h('a', {
-      key: `link-${key++}`, className: 'dpwa-link', href, target: '_blank', rel: 'noopener noreferrer',
-    }, trimmed));
-    lastIndex = match.index + trimmed.length;
-    if (trailing) {
-      parts.push(trailing);
-      lastIndex += trailing.length;
+    if (node.type === 'mention') {
+      const name = names.get(node.digits);
+      return name ? h('span', { key, className: 'dpwa-mention' }, `@${name}`) : `@${node.digits}`;
     }
-    pattern.lastIndex = lastIndex;
-  }
-  if (lastIndex === 0) return content;
-  if (lastIndex < content.length) parts.push(content.slice(lastIndex));
-  return parts;
+    if (node.type === 'strong' || node.type === 'em' || node.type === 'strike') {
+      const className = node.type === 'strong' ? 'dpwa-md-bold' : node.type === 'em' ? 'dpwa-md-italic' : 'dpwa-md-strike';
+      return h('span', { key, className }, renderInlineNodes(node.children, names, key));
+    }
+    if (node.type === 'code') return h('code', { key, className: 'dpwa-md-code' }, node.value);
+    if (node.type === 'mono') return h('code', { key, className: 'dpwa-md-mono' }, node.value);
+    return node.value;
+  });
+}
+
+function renderWhatsappInline(text, mentions) {
+  const names = mentionNameMap(mentions);
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  lines.forEach((line, index) => {
+    if (index > 0) out.push('\n');
+    out.push(...renderInlineNodes(parseWhatsappLine(line), names, `inline-${index}`));
+  });
+  return out;
+}
+
+function renderWhatsappBlocks(text, mentions) {
+  const names = mentionNameMap(mentions);
+  return parseWhatsappMessage(text).map((block, blockIndex) => {
+    const key = `block-${blockIndex}`;
+    if (block.type === 'bullets' || block.type === 'numbers') {
+      return h('div', { key, className: cx('dpwa-md-list', block.type === 'numbers' && 'is-numbered') },
+        block.items.map((item, itemIndex) => {
+          const content = block.type === 'bullets' ? item : item.content;
+          const marker = block.type === 'bullets' ? '•' : `${item.number}.`;
+          return h('div', { key: `${key}-${itemIndex}`, className: 'dpwa-md-list-item' },
+            h('span', { className: 'dpwa-md-list-marker', 'aria-hidden': 'true' }, marker),
+            h('span', { className: 'dpwa-md-list-content' },
+              renderInlineNodes(content, names, `${key}-${itemIndex}`)));
+        }));
+    }
+    if (block.type === 'quotes') {
+      return h('div', { key, className: 'dpwa-md-quotes' },
+        block.items.map((content, itemIndex) => h('div', { key: `${key}-${itemIndex}`, className: 'dpwa-md-quote-line' },
+          renderInlineNodes(content, names, `${key}-${itemIndex}`))));
+    }
+    return h('div', { key, className: 'dpwa-md-line' },
+      block.content.length > 0 ? renderInlineNodes(block.content, names, key) : '\u00a0');
+  });
 }
 
 function initialOf(name, jid) {
@@ -699,7 +725,7 @@ function MessageItem({
         onClick: () => message.replyTo.id && !message.replyTo.isStatus && onJump?.(message.replyTo.id),
       },
       h('strong', null, message.replyTo.isStatus ? t('status.title') : t('chat.replyingTo')),
-      h('span', null, renderMentions(message.replyTo.text || message.replyTo.id || '', message.mentions))) : null,
+      h('span', null, renderWhatsappInline(message.replyTo.text || message.replyTo.id || '', message.mentions))) : null,
       hasMedia ? h(MessageMedia, { t, accountId, message, onToast, onOpenMedia }) : null,
       editing ? h('div', { className: 'dpwa-edit-box' },
         h('textarea', {
@@ -718,7 +744,7 @@ function MessageItem({
           h('button', { type: 'button', className: 'dpwa-btn is-small is-primary', disabled: savingEdit, onClick: onSaveEdit },
             savingEdit ? t('common.loading') : t('chat.save')),
           h('button', { type: 'button', className: 'dpwa-btn is-small', disabled: savingEdit, onClick: onCancelEdit }, t('common.cancel'))))
-        : (message.text ? h('div', { className: 'dpwa-bubble-text' }, renderMentions(message.text, message.mentions)) : null),
+        : (message.text ? h('div', { className: 'dpwa-bubble-text' }, renderWhatsappBlocks(message.text, message.mentions)) : null),
       (!editing && !hasMedia && !message.text) ? h('div', { className: 'dpwa-bubble-text dpwa-muted' }, `[${message.type}]`) : null,
       h('div', { className: 'dpwa-bubble-meta' },
         edited ? h('span', { className: 'dpwa-edited-mark', title: message.editedAt ? fmtListTime(message.editedAt, t) : '' },

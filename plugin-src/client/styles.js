@@ -421,6 +421,37 @@ const CSS = String.raw`
   color: #f2f8ff;
 }
 .dpwa-bubble-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---------- WhatsApp text formatting ---------- */
+.dpwa-md-line { display: block; min-height: 1.35em; }
+.dpwa-md-bold { font-weight: 750; color: inherit; }
+.dpwa-md-italic { font-style: italic; }
+.dpwa-md-strike { text-decoration: line-through; opacity: 0.78; }
+.dpwa-md-code, .dpwa-md-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 0.92em; color: #ffe8b7;
+}
+.dpwa-md-code {
+  padding: 0 5px; border-radius: 5px; background: rgba(232, 196, 122, 0.13);
+  border: 1px solid rgba(232, 196, 122, 0.22);
+}
+.dpwa-md-mono {
+  padding: 0 4px; border-radius: 4px; background: rgba(74, 168, 255, 0.12);
+  color: #d9ecff;
+}
+.dpwa-md-list { display: flex; flex-direction: column; gap: 2px; margin: 2px 0; }
+.dpwa-md-list-item {
+  display: grid; grid-template-columns: 1.15em minmax(0, 1fr); column-gap: 3px; align-items: start;
+}
+.dpwa-md-list-marker { color: var(--dpwa-gold); font-weight: 700; user-select: none; }
+.dpwa-md-list-content { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dpwa-md-quotes {
+  display: flex; flex-direction: column; gap: 2px; margin: 3px 0; padding: 2px 8px 2px 9px;
+  border-left: 3px solid rgba(232, 196, 122, 0.68); border-radius: 0 7px 7px 0;
+  background: linear-gradient(90deg, rgba(232, 196, 122, 0.09), transparent 75%);
+  color: #d3e5fb;
+}
+.dpwa-md-quote-line { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dpwa-bubble-quote {
   border-left: 3px solid var(--dpwa-gold); background: rgba(74, 168, 255, 0.1);
   border-radius: 7px; padding: 5px 8px; margin-bottom: 6px; font-size: 11.5px; color: #bfd8f5;
