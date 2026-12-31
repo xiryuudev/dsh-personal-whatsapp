@@ -484,8 +484,12 @@ const CSS = String.raw`
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5), 0 0 16px rgba(74, 168, 255, 0.14);
   opacity: 0; pointer-events: none; transform: translateY(4px); transition: opacity 0.13s ease, transform 0.13s ease;
 }
+.dpwa-react-bar::after {
+  /* invisible hover bridge so moving up from the bubble does not drop the bar */
+  content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 12px;
+}
 .dpwa-msg-row.is-me .dpwa-react-bar { left: auto; right: 0; }
-.dpwa-msg-row:hover .dpwa-react-bar, .dpwa-msg-row:focus-within .dpwa-react-bar { opacity: 1; pointer-events: auto; transform: translateY(0); }
+.dpwa-msg-row:hover .dpwa-react-bar, .dpwa-msg-row:focus-within .dpwa-react-bar, .dpwa-msg-row.is-react-hover .dpwa-react-bar { opacity: 1; pointer-events: auto; transform: translateY(0); }
 .dpwa-react-quick {
   width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; border: 0; cursor: pointer;
   background: transparent; font-size: 16px; line-height: 1; padding: 0; transition: transform 0.1s ease, background 0.1s ease;

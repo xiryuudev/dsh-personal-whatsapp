@@ -757,6 +757,25 @@ function MessageItem({
   const hasMedia = Boolean(message.media);
   const editable = message.fromMe && message.type === 'text' && !message.deleted;
   const edited = Boolean(message.editedAt) || (message.editCount || 0) > 0;
+  const reactHideTimerRef = useRef(null);
+  const [reactPinned, setReactPinned] = useState(false);
+  const pinReact = () => {
+    if (reactHideTimerRef.current) {
+      clearTimeout(reactHideTimerRef.current);
+      reactHideTimerRef.current = null;
+    }
+    setReactPinned(true);
+  };
+  const unpinReact = () => {
+    if (reactHideTimerRef.current) clearTimeout(reactHideTimerRef.current);
+    reactHideTimerRef.current = setTimeout(() => { reactHideTimerRef.current = null; setReactPinned(false); }, 450);
+  };
+  const reactRowHandlers = {
+    onMouseOver: pinReact, onMouseOut: unpinReact, onFocus: pinReact, onBlur: unpinReact,
+  };
+  useEffect(() => () => {
+    if (reactHideTimerRef.current) clearTimeout(reactHideTimerRef.current);
+  }, []);
   const reactions = Array.isArray(message.reactions) ? message.reactions : [];
   const reactionGroups = useMemo(() => {
     const map = new Map();
@@ -771,8 +790,9 @@ function MessageItem({
     return [...map.values()];
   }, [reactions]);
   return h('div', {
-    className: cx('dpwa-msg-row', message.fromMe && 'is-me'),
+    className: cx('dpwa-msg-row', message.fromMe && 'is-me', reactPinned && 'is-react-hover'),
     'data-message-id': message.id,
+    ...reactRowHandlers,
     onDoubleClick: (event) => {
       if (editing) return;
       if (event.target.closest('button, a, input, textarea, select, .dpwa-bubble-quote, .dpwa-media-box, .dpwa-reactions')) return;
@@ -783,7 +803,10 @@ function MessageItem({
   (!message.fromMe && isGroup) ? h('div', { className: 'dpwa-msg-sender' },
     message.senderName || (message.senderId && message.senderId !== message.chatJid ? shortJid(message.senderId) : t('chat.unknownSender'))) : null,
   h('div', { className: 'dpwa-bubble-wrap' },
-    !editing ? h('div', { className: 'dpwa-react-bar', role: 'toolbar', 'aria-label': t('chat.react') },
+    !editing ? h('div', {
+      className: 'dpwa-react-bar', role: 'toolbar', 'aria-label': t('chat.react'),
+      onMouseOver: pinReact, onMouseOut: unpinReact,
+    },
       QUICK_REACTIONS.map(emoji => h('button', {
         key: emoji, type: 'button', className: 'dpwa-react-quick', title: emoji, 'aria-label': emoji,
         onClick: (event) => { event.stopPropagation(); onReact?.(message, emoji); },
