@@ -1789,6 +1789,25 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
 
   const connected = account?.connected === true;
 
+  const focusComposerToEnd = useCallback(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    requestAnimationFrame(() => {
+      try {
+        el.focus();
+        const pos = el.value.length;
+        el.setSelectionRange(pos, pos);
+      } catch { /* ignore */ }
+    });
+  }, []);
+
+  const startReply = useCallback((target) => {
+    setStatusReply(null);
+    setReplyTo(target);
+    focusComposerToEnd();
+  }, [focusComposerToEnd]);
+
+
   useEffect(() => {
     if (!connected || sending || quickOpen || emojiMode || mentionState) return undefined;
     const timer = setTimeout(() => {
@@ -1854,7 +1873,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         accountId: account.botId,
         message,
         isGroup,
-        onReply: (target) => { setStatusReply(null); setReplyTo(target); },
+        onReply: startReply,
         onDelete: deleteMessage,
         onForward: (target) => void openForward(target),
         onToast,

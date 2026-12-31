@@ -249,11 +249,17 @@ test('chat-scoped searchMessages matches text and sender name with reactions', (
     botId: bot, chatJid: other, id: 'm3', fromMe: false, senderId: other, senderName: 'Alice',
     timestamp: 3000, receivedAt: 3000, type: 'text', text: 'halo dunia', isRead: true,
   });
+  store.recordMessage({
+    botId: bot, chatJid: chat, id: 'm4', fromMe: false, senderId: chat, senderName: 'Alice',
+    timestamp: 4000, receivedAt: 4000, type: 'document', text: '', mediaMimetype: 'application/pdf',
+    mediaName: 'MATERI PIDATO PPT.pdf', mediaSize: 1234, isRead: true,
+  });
   store.setReaction(bot, chat, 'm1', chat, '👍');
   const byText = store.searchMessages(bot, chat, 'dunia');
   assert.deepEqual(byText.map(m => m.id), ['m1']);
   assert.equal(byText[0].reactions[0].emoji, '👍');
   assert.deepEqual(store.searchMessages(bot, chat, 'Budi').map(m => m.id), ['m2']);
+  assert.deepEqual(store.searchMessages(bot, chat, 'pidato').map(m => m.id), ['m4']);
   assert.equal(store.searchMessages(bot, chat, 'tidak ada').length, 0);
   // legacy global search still works
   assert.equal(store.searchMessages(bot, 'dunia').length, 2);

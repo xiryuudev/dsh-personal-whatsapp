@@ -1223,9 +1223,9 @@ export class Store {
     const rows = this.#enrichRows(this.#db.prepare(`
       SELECT * FROM messages
       WHERE bot_id = ? AND chat_jid = ? AND deleted = 0
-        AND (text LIKE ? ESCAPE '\\' OR sender_name LIKE ? ESCAPE '\\'${senderClause})
+        AND (text LIKE ? ESCAPE '\\' OR sender_name LIKE ? ESCAPE '\\' OR media_name LIKE ? ESCAPE '\\'${senderClause})
       ORDER BY timestamp DESC, received_at DESC LIMIT ?
-    `).all(botId, chatJid, like, like, ...[...aliasIds], capped));
+    `).all(botId, chatJid, like, like, like, ...[...aliasIds], capped));
     return rows.map(messageFromRow);
   }
 
