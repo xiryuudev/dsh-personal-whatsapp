@@ -34,6 +34,7 @@ export const IconEmoji = make([{ tag: 'circle', attrs: { cx: 12, cy: 12, r: 9 } 
 export const IconAttach = make(['M21 11.5 12.5 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8']);
 export const IconSend = make(['M20.5 3.5 3.5 10.2l6.8 3 3 6.8 7.2-16.5Z', 'm10.3 13.2 4.7-4.7']);
 export const IconReply = make(['M9 14 4 9l5-5', 'M4 9h9a7 7 0 0 1 7 7v3']);
+export const IconForward = make(['M13 5l7 6-7 6v-4H8a4 4 0 0 0-4 4v-3a6 6 0 0 1 6-6h3V5Z']);
 export const IconTrash = make(['M4 7h16', 'M9 7V4.5h6V7', 'M6.5 7 7.5 20h9L17.5 7', 'M10 11v5M14 11v5']);
 export const IconEdit = make(['M4 20h4l10-10-4-4L4 16v4Z', 'm13.5 6.5 4 4']);
 export const IconDownload = make(['M12 4v11', 'm7.5 10.5 4.5 4.5 4.5-4.5', 'M5 20h14']);

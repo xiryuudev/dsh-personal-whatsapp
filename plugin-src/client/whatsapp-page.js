@@ -8,7 +8,7 @@ import { EmojiPicker, QUICK_REACTIONS } from './emoji-picker.js';
 import { PanelOrnaments } from './ornaments.js';
 import {
   IconArchive, IconAttach, IconBack, IconCamera, IconChat, IconChevron, IconCheck, IconClose,
-  IconContacts, IconDownload, IconEdit, IconEmoji, IconInfo, IconMedia, IconMore, IconPin,
+  IconContacts, IconDownload, IconEdit, IconEmoji, IconForward, IconInfo, IconMedia, IconMore, IconPin,
   IconPlus, IconQr, IconRefresh, IconReply, IconSearch, IconSend, IconSettings, IconSparkle,
   IconStatus, IconTrash, IconAccounts, IconWhatsapp,
 } from './icons.js';
@@ -668,6 +668,8 @@ function MessageItem({
         onClick: (event) => { event.stopPropagation(); onReactMore(message); },
       }, h(IconEmoji, { size: 15 })) : null) : null,
     h('div', { className: 'dpwa-bubble' },
+      message.forwarded ? h('div', { className: 'dpwa-forwarded', title: t('chat.forwardedTitle') },
+        h(IconForward, { size: 11 }), h('span', null, t('chat.forwarded'))) : null,
       message.replyTo ? h('div', {
         className: cx('dpwa-bubble-quote', message.replyTo.id && !message.replyTo.isStatus && 'is-clickable'),
         onClick: () => message.replyTo.id && !message.replyTo.isStatus && onJump?.(message.replyTo.id),

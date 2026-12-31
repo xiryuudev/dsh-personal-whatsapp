@@ -287,3 +287,19 @@ test('audio sticker messages stay previewable', () => withStore((store) => {
   assert.equal(message.type, 'sticker');
   assert.equal(message.media.error, null);
 }));
+
+
+test('store persists forwarded flag on messages', () => withStore((store) => {
+  const bot = 'whatsapp_ffffffffffffffffffffffff';
+  const chat = '628111@s.whatsapp.net';
+  store.recordMessage({
+    botId: bot, chatJid: chat, id: 'FWD1', fromMe: false, senderId: chat,
+    timestamp: 1000, receivedAt: 1000, type: 'text', text: 'forwarded', forwarded: true, isRead: true,
+  });
+  store.recordMessage({
+    botId: bot, chatJid: chat, id: 'PLAIN1', fromMe: false, senderId: chat,
+    timestamp: 2000, receivedAt: 2000, type: 'text', text: 'plain', isRead: true,
+  });
+  assert.equal(store.getMessage(bot, chat, 'FWD1').forwarded, true);
+  assert.equal(store.getMessage(bot, chat, 'PLAIN1').forwarded, false);
+}));

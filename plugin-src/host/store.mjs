@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS messages (
   reply_to_sender TEXT,
   reply_to_text TEXT,
   mentions TEXT,
+  forwarded INTEGER NOT NULL DEFAULT 0,
   raw TEXT,
   is_read INTEGER NOT NULL DEFAULT 1,
   deleted INTEGER NOT NULL DEFAULT 0,
@@ -198,6 +199,7 @@ export function messageFromRow(row) {
       isStatus: rawReplyIsStatus(row.raw),
     } : null,
     imported: row.imported === 1,
+    forwarded: row.forwarded === 1,
     isRead: row.is_read === 1,
     deleted: row.deleted === 1,
     editedAt: row.edited_at ? Number(row.edited_at) : null,
@@ -334,6 +336,11 @@ export class Store {
     if (!columns.has('edited_at')) this.#db.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER');
     if (!columns.has('edit_count')) this.#db.exec('ALTER TABLE messages ADD COLUMN edit_count INTEGER NOT NULL DEFAULT 0');
     if (!columns.has('mentions')) this.#db.exec('ALTER TABLE messages ADD COLUMN mentions TEXT');
+    if (!columns.has('forwarded')) {
+      this.#db.exec('ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0');
+      // Backfill existing rows from stored raw payloads once.
+      this.#db.exec(`UPDATE messages SET forwarded = 1 WHERE raw LIKE '%"isForwarded":true%' OR raw LIKE '%"forwardingScore":%'`);
+    }
     const chatColumns = new Set(this.#db.prepare('PRAGMA table_info(chats)').all().map(row => row.name));
     const statusColumns = new Set(this.#db.prepare('PRAGMA table_info(statuses)').all().map(row => row.name));
     if (!statusColumns.has('deleted')) this.#db.exec('ALTER TABLE statuses ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0');
@@ -750,8 +757,8 @@ export class Store {
         bot_id, chat_jid, id, sender_id, sender_name, from_me, timestamp, received_at,
         type, text, media_mimetype, media_size, media_name, media_duration, media_ptt,
         media_downloaded, media_path, media_error, reply_to_id, reply_to_sender, reply_to_text,
-        mentions, raw, is_read, deleted, imported
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        mentions, forwarded, raw, is_read, deleted, imported
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       message.botId, message.chatJid, message.id, message.senderId ?? '', message.senderName ?? '',
       message.fromMe ? 1 : 0, timestamp, receivedAt, message.type ?? 'text', message.text ?? '',
@@ -760,6 +767,7 @@ export class Store {
       message.mediaDownloaded ? 1 : 0, message.mediaPath ?? null, message.mediaError ?? null,
       message.replyToId ?? null, message.replyToSender ?? null, message.replyToText ?? null,
       message.mentions && message.mentions.length > 0 ? JSON.stringify(message.mentions) : null,
+      message.forwarded ? 1 : 0,
       message.raw ?? null, message.isRead === false ? 0 : 1, message.deleted ? 1 : 0,
       message.imported ? 1 : 0,
     );

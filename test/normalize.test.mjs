@@ -248,3 +248,25 @@ test('normalizeMessage unwraps audioStickerMessage stickers with preview media',
   assert.equal(msg.mediaError, null);
   assert.equal(rawMediaDownloadable(raw), true);
 });
+
+
+test('normalizeMessage marks forwarded messages from contextInfo', () => {
+  const forwarded = normalizeMessage({
+    key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'F1' },
+    message: { extendedTextMessage: { text: 'teruskan', contextInfo: { isForwarded: true, forwardingScore: 1 } } },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(forwarded.forwarded, true);
+  const wrapped = normalizeMessage({
+    key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'F2' },
+    message: { ephemeralMessage: { message: { extendedTextMessage: { text: 'wrapped', contextInfo: { forwardingScore: 2 } } } } },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(wrapped.forwarded, true);
+  const plain = normalizeMessage({
+    key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'F3' },
+    message: { conversation: 'biasa' },
+    messageTimestamp: nowSec,
+  }, { botId: 'b', accountJid: '628000@s.whatsapp.net' });
+  assert.equal(plain.forwarded, false);
+});

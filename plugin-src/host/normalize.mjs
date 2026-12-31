@@ -166,6 +166,16 @@ function mentionsFromContent(content) {
   return [...set];
 }
 
+function isForwardedFromContent(content) {
+  if (!content || typeof content !== 'object') return false;
+  for (const key of Object.keys(content)) {
+    const context = content[key]?.contextInfo;
+    if (!context) continue;
+    if (context.isForwarded === true || Number(context.forwardingScore) > 0) return true;
+  }
+  return false;
+}
+
 function typeForContent(content) {
   if (!content || typeof content !== 'object') return 'other';
   if (content.secretEncryptedMessage) return null;
@@ -275,6 +285,7 @@ export function normalizeMessage(raw, {
     mediaPath: null,
     mediaError: media && media.available === false ? 'media-unavailable' : null,
     mentions: mentionsFromContent(content),
+    forwarded: isForwardedFromContent(content),
     replyToId: reply?.id ?? null,
     replyToSender: reply?.sender ?? null,
     replyToText: reply?.text ?? null,

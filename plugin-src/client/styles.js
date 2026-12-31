@@ -1017,6 +1017,14 @@ const CSS = String.raw`
 }
 .dpwa-msg-row.is-me .dpwa-bubble::before { opacity: 0.95; }
 .dpwa-bubble-text { text-shadow: 0 1px 2px rgba(0, 8, 20, 0.35); }
+.dpwa-forwarded {
+  display: inline-flex; align-items: center; gap: 4px; margin-bottom: 4px;
+  padding: 1px 7px 1px 5px; border-radius: 999px; width: fit-content;
+  font-size: 9.5px; font-weight: 700; letter-spacing: 0.35px; text-transform: uppercase;
+  color: #f0d29a; background: rgba(232, 196, 122, 0.11); border: 1px solid rgba(232, 196, 122, 0.26);
+  text-shadow: none;
+}
+.dpwa-forwarded svg { flex: 0 0 auto; opacity: 0.9; }
 .dpwa-msg-row.is-me .dpwa-tick { color: #ffe6b3; }
 .dpwa-msg-row.is-me .dpwa-bubble-meta { color: rgba(232, 244, 255, 0.7); }
 .dpwa-media-preview { border: 1px solid rgba(130, 200, 255, 0.3); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35); }
