@@ -293,6 +293,25 @@ function rawReplyIsStatus(rawText) {
   return false;
 }
 
+function rawMessageForwarded(rawText) {
+  if (!rawText) return false;
+  let raw;
+  try { raw = JSON.parse(rawText); } catch { return false; }
+  let content = raw?.message;
+  for (let depth = 0; depth < 5 && content && typeof content === 'object'; depth += 1) {
+    const wrapper = RAW_WRAPPERS.find(key => content[key]?.message);
+    if (!wrapper) break;
+    content = content[wrapper].message;
+  }
+  if (!content || typeof content !== 'object') return false;
+  for (const key of Object.keys(content)) {
+    const context = content[key]?.contextInfo;
+    if (!context) continue;
+    if (context.isForwarded === true || Number(context.forwardingScore) > 0) return true;
+  }
+  return false;
+}
+
 function rawMentions(rawText) {
   if (!rawText) return [];
   let raw;
@@ -336,10 +355,24 @@ export class Store {
     if (!columns.has('edited_at')) this.#db.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER');
     if (!columns.has('edit_count')) this.#db.exec('ALTER TABLE messages ADD COLUMN edit_count INTEGER NOT NULL DEFAULT 0');
     if (!columns.has('mentions')) this.#db.exec('ALTER TABLE messages ADD COLUMN mentions TEXT');
-    if (!columns.has('forwarded')) {
+    const hadForwardedColumn = columns.has('forwarded');
+    if (!hadForwardedColumn) {
       this.#db.exec('ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0');
-      // Backfill existing rows from stored raw payloads once.
-      this.#db.exec(`UPDATE messages SET forwarded = 1 WHERE raw LIKE '%"isForwarded":true%' OR raw LIKE '%"forwardingScore":%'`);
+    }
+    if (!hadForwardedColumn || this.getKv('migration.messages.forwarded') !== '1') {
+      // Recompute from top-level contextInfo only so a reply quoting a forwarded
+      // message is not itself marked as forwarded.
+      const rows = this.#db.prepare('SELECT bot_id, chat_jid, id, raw FROM messages').all();
+      const update = this.#db.prepare('UPDATE messages SET forwarded = ? WHERE bot_id = ? AND chat_jid = ? AND id = ?');
+      this.#db.exec('BEGIN');
+      try {
+        for (const row of rows) update.run(rawMessageForwarded(row.raw) ? 1 : 0, row.bot_id, row.chat_jid, row.id);
+        this.setKv('migration.messages.forwarded', '1');
+        this.#db.exec('COMMIT');
+      } catch (error) {
+        this.#db.exec('ROLLBACK');
+        throw error;
+      }
     }
     const chatColumns = new Set(this.#db.prepare('PRAGMA table_info(chats)').all().map(row => row.name));
     const statusColumns = new Set(this.#db.prepare('PRAGMA table_info(statuses)').all().map(row => row.name));
