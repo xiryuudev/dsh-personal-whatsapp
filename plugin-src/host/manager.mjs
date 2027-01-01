@@ -11,7 +11,14 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 
-import { downloadMediaMessage, jidNormalizedUser, normalizeMessageContent, proto } from '@whiskeysockets/baileys';
+import {
+  downloadMediaMessage,
+  jidNormalizedUser,
+  normalizeMessageContent,
+  openSqliteAuthStore,
+  proto,
+  useMultiFileAuthState,
+} from '@whiskeysockets/baileys';
 
 import { createWhatsappWebSession } from '../../src/channels/whatsapp/whatsapp-web-session.mjs';
 import { deriveWhatsappBotId, maskWhatsappAccount } from '../../src/channels/whatsapp/config-store.mjs';
@@ -182,12 +189,17 @@ function isInsideDir(parent, child) {
 export class WhatsappManager {
   #dataDir;
   #authRoot;
+  #authDbPath;
   #mediaRoot;
   #store;
   #configStore;
   #logger;
   #autoStart;
   #createSession;
+  #openAuthStore;
+  #authStore = null;
+  #authStorePromise = null;
+  #authPrepareChain = Promise.resolve();
   #downloadMedia;
   #fetchImpl;
   #avatarNegative = new Map();
@@ -206,6 +218,7 @@ export class WhatsappManager {
     logger = console,
     autoStart = true,
     createSession = createWhatsappWebSession,
+    openAuthStore = openSqliteAuthStore,
     downloadMedia = downloadMediaMessage,
     fetchImpl = globalThis.fetch,
   }) {
@@ -214,16 +227,74 @@ export class WhatsappManager {
     }
     this.#dataDir = resolve(dataDir);
     this.#authRoot = join(this.#dataDir, 'auth');
+    this.#authDbPath = join(this.#dataDir, 'auth-store.sqlite');
     this.#mediaRoot = join(this.#dataDir, 'media');
     this.#store = store;
     this.#configStore = configStore;
     this.#logger = logger;
     this.#autoStart = autoStart !== false;
     this.#createSession = createSession;
+    this.#openAuthStore = openAuthStore;
     this.#downloadMedia = downloadMedia;
     this.#fetchImpl = fetchImpl;
     hardenDir(this.#authRoot);
     hardenDir(this.#mediaRoot);
+  }
+
+  async #getAuthStore() {
+    if (this.#authStore) return this.#authStore;
+    if (!this.#authStorePromise) {
+      this.#authStorePromise = (async () => {
+        const store = await this.#openAuthStore({ dbPath: this.#authDbPath, logger: this.#logger });
+        for (const suffix of ['', '-wal', '-shm']) {
+          try { chmodSync(`${this.#authDbPath}${suffix}`, 0o600); } catch { /* ignore */ }
+        }
+        this.#authStore = store;
+        return store;
+      })().catch((error) => {
+        this.#authStorePromise = null;
+        throw error;
+      });
+    }
+    return this.#authStorePromise;
+  }
+
+  async #prepareAuthAccount(authId, legacyDir = null) {
+    const run = this.#authPrepareChain.then(async () => {
+      const store = await this.#getAuthStore();
+      const accounts = await store.listAccounts();
+      if (accounts.some(account => account.id === authId)) return;
+      const sourceDir = legacyDir || join(this.#authRoot, authId);
+      if (!existsSync(join(sourceDir, 'creds.json'))) return;
+      const { state } = await useMultiFileAuthState(sourceDir);
+      // Baileys 7.3 stored the account signature bytes as base64 strings;
+      // 7.4's SQLite auth store device row requires Buffers.
+      const account = state.creds?.account;
+      if (account && typeof account === 'object') {
+        for (const field of ['details', 'accountSignature', 'accountSignatureKey', 'deviceSignature']) {
+          if (typeof account[field] === 'string') account[field] = Buffer.from(account[field], 'base64');
+        }
+      }
+      await store.importAccount(authId, state);
+      this.#logger.info?.(`[personal-whatsapp] migrated auth ${authId} to SQLite store`);
+    });
+    this.#authPrepareChain = run.catch(() => undefined);
+    return run;
+  }
+
+  async #openAuthAccount(authId, legacyDir = null) {
+    await this.#prepareAuthAccount(authId, legacyDir);
+    const store = await this.#getAuthStore();
+    return store.account(authId);
+  }
+
+  async #deleteAuthAccount(authId) {
+    try {
+      const store = await this.#getAuthStore();
+      await store.deleteAccount(authId);
+    } catch (error) {
+      this.#logger.warn?.(`[personal-whatsapp] failed to delete auth ${authId}: ${error?.message ?? error}`);
+    }
   }
 
   async start() {
@@ -248,8 +319,20 @@ export class WhatsappManager {
       attempt.closed = true;
       try { await attempt.session?.close?.(); } catch { /* ignore */ }
       attempt.session = null;
+      if (!attempt.botId) await this.#deleteAuthAccount(attempt.authDirectory);
     }
     await Promise.allSettled([...this.#runtimes.keys()].map(botId => this.#stopRuntime(botId)));
+    const pendingStore = this.#authStorePromise ? this.#authStorePromise.catch(() => null) : null;
+    const store = this.#authStore || (pendingStore ? await pendingStore : null);
+    if (store) {
+      try {
+        await store.close();
+      } catch (error) {
+        this.#logger.warn?.(`[personal-whatsapp] failed to close auth store: ${error?.message ?? error}`);
+      }
+    }
+    this.#authStore = null;
+    this.#authStorePromise = null;
   }
 
   // ---------------- status & accounts ----------------
@@ -311,6 +394,7 @@ export class WhatsappManager {
       this.#runtimes.delete(botId);
     }
     await this.#configStore.remove(botId);
+    await this.#deleteAuthAccount(bot.authDirectory);
     removeDir(join(this.#authRoot, bot.authDirectory));
     removeDir(join(this.#mediaRoot, botId));
     this.#store.deleteAccount(botId);
@@ -327,7 +411,6 @@ export class WhatsappManager {
     if (existing && !existing.closing) return this.accountStatus(bot);
 
     const authDir = join(this.#authRoot, bot.authDirectory);
-    hardenDir(authDir);
     this.#importAuthLidMappings(botId, authDir);
     const generation = ++this.#generation;
     const abort = new AbortController();
@@ -353,9 +436,11 @@ export class WhatsappManager {
     this.#runtimes.set(botId, rt);
 
     let session;
+    let authState = null;
     try {
+      authState = await this.#openAuthAccount(bot.authDirectory, authDir);
       session = await this.#createSession({
-        authDir,
+        authState,
         signal: abort.signal,
         logger: this.#logger,
         onQr: (qrValue) => {
@@ -375,6 +460,9 @@ export class WhatsappManager {
         onDisconnect: (info) => this.#handleDisconnect(botId, rt, info),
       });
     } catch (error) {
+      if (authState?.close) {
+        try { await authState.close(); } catch { /* ignore */ }
+      }
       if (this.#runtimes.get(botId) === rt) {
         rt.status = 'error';
         rt.error = publicAccountError(error);
@@ -2073,8 +2161,6 @@ export class WhatsappManager {
     }
     if (current) this.#cleanupAttempt(current);
     const authDirectory = randomUUID();
-    const authDir = join(this.#authRoot, authDirectory);
-    hardenDir(authDir);
     const now = Date.now();
     const attempt = {
       id: randomBytes(12).toString('hex'),
@@ -2124,10 +2210,11 @@ export class WhatsappManager {
   }
 
   async #launchProvision(attempt) {
-    const authDir = join(this.#authRoot, attempt.authDirectory);
+    let authState = null;
     try {
+      authState = await this.#openAuthAccount(attempt.authDirectory);
       const session = await this.#createSession({
-        authDir,
+        authState,
         signal: attempt.abort.signal,
         logger: this.#logger,
         onQr: (qrValue) => {
@@ -2150,6 +2237,9 @@ export class WhatsappManager {
         error => this.#failProvision(attempt, error),
       );
     } catch (error) {
+      if (authState?.close) {
+        try { await authState.close(); } catch { /* ignore */ }
+      }
       this.#failProvision(attempt, error);
     }
   }
@@ -2204,7 +2294,7 @@ export class WhatsappManager {
     }
   }
 
-  #failProvision(attempt, error) {
+  async #failProvision(attempt, error) {
     if (!attempt || attempt.closed) return;
     attempt.closed = true;
     attempt.status = 'failed';
@@ -2222,7 +2312,8 @@ export class WhatsappManager {
     const session = attempt.session;
     attempt.session = null;
     try { attempt.abort?.abort?.(); } catch { /* ignore */ }
-    if (session) { try { void session.close?.(); } catch { /* ignore */ } }
+    if (session) { try { await session.close?.(); } catch { /* ignore */ } }
+    await this.#deleteAuthAccount(attempt.authDirectory);
     removeDir(join(this.#authRoot, attempt.authDirectory));
   }
 
@@ -2234,7 +2325,10 @@ export class WhatsappManager {
     const session = attempt.session;
     attempt.session = null;
     if (session) { try { void session.close?.(); } catch { /* ignore */ } }
-    if (!attempt.botId) removeDir(join(this.#authRoot, attempt.authDirectory));
+    if (!attempt.botId) {
+      void this.#deleteAuthAccount(attempt.authDirectory);
+      removeDir(join(this.#authRoot, attempt.authDirectory));
+    }
   }
 
   pollProvision(attemptId) {
@@ -2255,6 +2349,7 @@ export class WhatsappManager {
       attempt.session = null;
       try { attempt.abort?.abort?.(); } catch { /* ignore */ }
       if (session) { try { await session.close?.(); } catch { /* ignore */ } }
+      await this.#deleteAuthAccount(attempt.authDirectory);
       removeDir(join(this.#authRoot, attempt.authDirectory));
     }
     return this.#publicAttempt(attempt);

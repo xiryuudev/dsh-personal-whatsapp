@@ -68,6 +68,7 @@ function normalizeIdentity(socket, authState) {
 
 export async function createWhatsappWebSession({
   authDir,
+  authState: authStateHandle,
   onQr,
   onMessage,
   onDisconnect,
@@ -77,17 +78,21 @@ export async function createWhatsappWebSession({
   loadAuthState = useMultiFileAuthState,
   resolveVersion = resolveWhatsappWebVersion,
 } = {}) {
-  if (!authDir || typeof onQr !== 'function') {
+  if ((!authDir && !authStateHandle) || typeof onQr !== 'function') {
     throw new TypeError('WhatsApp Web session requires an auth directory and QR callback');
   }
-  await hardenAuthDirectory(authDir);
+  const usesFileAuth = !authStateHandle;
+  if (usesFileAuth) await hardenAuthDirectory(authDir);
   const sessionStartedAt = Date.now();
-  const { state, saveCreds } = await loadAuthState(authDir);
-  const originalKeySet = state.keys.set.bind(state.keys);
-  state.keys.set = async (data) => {
-    await originalKeySet(data);
-    await hardenAuthDirectory(authDir);
-  };
+  const resolvedAuth = authStateHandle || await loadAuthState(authDir);
+  const { state, saveCreds } = resolvedAuth;
+  if (usesFileAuth) {
+    const originalKeySet = state.keys.set.bind(state.keys);
+    state.keys.set = async (data) => {
+      await originalKeySet(data);
+      await hardenAuthDirectory(authDir);
+    };
+  }
 
   const versionController = new AbortController();
   const versionSignal = signal
@@ -114,6 +119,16 @@ export async function createWhatsappWebSession({
     readySettled = true;
     rejectReady(error);
   };
+  let authClosed = false;
+  const closeAuthState = async () => {
+    if (authClosed || typeof resolvedAuth.close !== 'function') return;
+    authClosed = true;
+    try {
+      await resolvedAuth.close();
+    } catch (error) {
+      logger.warn?.(`[personal-whatsapp] failed to close auth state: ${error?.message ?? error}`);
+    }
+  };
   const close = async () => {
     if (closed) return;
     closed = true;
@@ -123,6 +138,7 @@ export async function createWhatsappWebSession({
     await restartTask?.catch(() => undefined);
     await saveQueue.catch(() => undefined);
     await socket?.end(undefined).catch(() => undefined);
+    await closeAuthState();
   };
   const logout = async () => {
     if (closed) return;
@@ -133,6 +149,7 @@ export async function createWhatsappWebSession({
     await restartTask?.catch(() => undefined);
     await saveQueue.catch(() => undefined);
     await socket?.logout('Removed from DeepSeek Harness').catch(() => undefined);
+    await closeAuthState();
   };
 
   const startSocket = () => {
@@ -167,7 +184,7 @@ export async function createWhatsappWebSession({
       if (closed || generation !== socketGeneration) return;
       saveQueue = saveQueue.then(async () => {
         await saveCreds();
-        await hardenAuthDirectory(authDir);
+        if (usesFileAuth) await hardenAuthDirectory(authDir);
       });
       saveQueue.catch(() => logger.error?.('[personal-whatsapp] failed to persist linked-device state'));
       resolveWhenLinked();

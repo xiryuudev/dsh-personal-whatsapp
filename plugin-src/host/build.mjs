@@ -19,6 +19,7 @@ await build({
   target: ['node22'],
   mainFields: ['module', 'main'],
   outfile: outputPath,
+  external: ['better-sqlite3'],
   banner: {
     js: [
       "import { createRequire as __dshCreateRequire } from 'node:module';",
