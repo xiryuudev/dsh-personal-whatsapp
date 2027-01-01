@@ -1265,11 +1265,15 @@ export class WhatsappManager {
       throw badRequest('since tidak valid', 'invalid-since');
     }
     const current = () => this.#changeLog.get(botId) || [];
-    const packet = (changes) => ({
-      seq: this.getChangeCursor(botId),
-      changes,
-      now: Date.now(),
-    });
+    const packet = (changes) => {
+      const seq = this.getChangeCursor(botId);
+      return {
+        seq,
+        cursor: seq,
+        changes,
+        now: Date.now(),
+      };
+    };
     if (cursor === null) return Promise.resolve(packet([]));
     const log = current();
     const pending = log.filter(entry => entry.seq > cursor);
