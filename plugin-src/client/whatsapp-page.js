@@ -215,6 +215,10 @@ const chatListCache = new Map();
 const chatMessagesCache = new Map();
 const CHAT_MESSAGES_LIMIT = 16;
 const CHAT_PREFETCH_COUNT = 6;
+const CHATLIST_ITEM_HEIGHT = 66;
+const CHATLIST_LABEL_HEIGHT = 30;
+const CHATLIST_ARCHIVE_HEIGHT = 42;
+const CHATLIST_OVERSCAN_PX = 400;
 
 function reconcileChatList(previous, next) {
   if (!Array.isArray(next)) return previous;
@@ -1439,7 +1443,9 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const [msgMenu, setMsgMenu] = useState(null);
   const [groupInfo, setGroupInfo] = useState(null);
   const listRef = useRef(null);
+  const chatlistRef = useRef(null);
   const chatlistPrefetchRef = useRef(new Set());
+  const [chatlistView, setChatlistView] = useState({ top: 0, height: 720 });
   const fileInputRef = useRef(null);
   const pendingSeqRef = useRef(0);
   const composerRef = useRef(null);
@@ -1494,6 +1500,31 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   loadChatsRef.current = loadChats;
 
   useEffect(() => { void loadChats(false); }, [loadChats]);
+
+  useEffect(() => {
+    const el = chatlistRef.current;
+    if (!el) return undefined;
+    let frame = 0;
+    const sync = () => {
+      frame = 0;
+      const height = el.clientHeight || 720;
+      const top = el.scrollTop;
+      setChatlistView((previous) => (previous.top === top && previous.height === height ? previous : { top, height }));
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(sync); };
+    el.addEventListener('scroll', schedule, { passive: true });
+    schedule();
+    let observer = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(schedule);
+      observer.observe(el);
+    }
+    return () => {
+      el.removeEventListener('scroll', schedule);
+      observer?.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [account?.botId]);
 
   useEffect(() => {
     if (!account?.botId || chats.length === 0) return undefined;
@@ -2785,6 +2816,58 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     onToggleArchive: toggleArchive,
   });
 
+  const renderChatList = () => {
+    const rows = [];
+    if (pinnedChats.length > 0) {
+      rows.push({ type: 'label', height: CHATLIST_LABEL_HEIGHT });
+      for (const chat of pinnedChats) rows.push({ type: 'item', chat, height: CHATLIST_ITEM_HEIGHT });
+    }
+    for (const chat of normalChats) rows.push({ type: 'item', chat, height: CHATLIST_ITEM_HEIGHT });
+    if (archivedChats.length > 0) {
+      rows.push({ type: 'archive', height: CHATLIST_ARCHIVE_HEIGHT });
+      if (archivedOpen) for (const chat of archivedChats) rows.push({ type: 'item', chat, height: CHATLIST_ITEM_HEIGHT });
+    }
+    const viewTop = Math.max(0, chatlistView.top - CHATLIST_OVERSCAN_PX);
+    const viewBottom = chatlistView.top + chatlistView.height + CHATLIST_OVERSCAN_PX;
+    let offset = 0;
+    let start = rows.length;
+    let end = 0;
+    for (let index = 0; index < rows.length; index += 1) {
+      const next = offset + rows[index].height;
+      if (offset < viewBottom && next > viewTop) {
+        if (index < start) start = index;
+        end = index + 1;
+      }
+      offset = next;
+    }
+    if (start >= end) { start = 0; end = Math.min(rows.length, 10); }
+    const padTop = Math.round(rows.slice(0, start).reduce((sum, row) => sum + row.height, 0));
+    const padBottom = Math.round(rows.slice(end).reduce((sum, row) => sum + row.height, 0));
+    const nodes = [];
+    if (padTop > 0) {
+      nodes.push(h('div', { key: 'chatlist-pad-top', 'aria-hidden': true, style: { flex: '0 0 auto', height: `${padTop}px` } }));
+    }
+    for (let index = start; index < end; index += 1) {
+      const row = rows[index];
+      if (row.type === 'item') {
+        nodes.push(renderChatItem(row.chat));
+      } else if (row.type === 'label') {
+        nodes.push(h('div', { key: 'chatlist-label-pinned', className: 'dpwa-list-label' },
+          h(IconPin, { size: 11 }), t('chat.pinnedSection')));
+      } else {
+        nodes.push(h('button', {
+          key: 'chatlist-archive-toggle', type: 'button', className: 'dpwa-archive-toggle',
+          onClick: () => setArchivedOpen(open => !open),
+        }, h(IconArchive, { size: 14 }), `${t('chat.archivedSection')} (${archivedChats.length})`,
+        h(IconChevron, { size: 14, className: archivedOpen ? 'is-open' : '' })));
+      }
+    }
+    if (padBottom > 0) {
+      nodes.push(h('div', { key: 'chatlist-pad-bottom', 'aria-hidden': true, style: { flex: '0 0 auto', height: `${padBottom}px` } }));
+    }
+    return nodes;
+  };
+
   const quickOverlay = quickOpen ? h('div', {
     className: 'dpwa-quick-backdrop',
     onMouseDown: (event) => { if (event.target === event.currentTarget) setQuickOpen(false); },
@@ -2954,19 +3037,10 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
           type: 'button', className: 'dpwa-btn is-small',
           onClick: () => { setNewChatOpen(false); setNewChatValue(''); },
         }, t('common.cancel'))) : null),
-      h('div', { className: 'dpwa-chatlist-items' },
+      h('div', { className: 'dpwa-chatlist-items', ref: chatlistRef },
         chatsLoading && chats.length === 0 ? h('div', { className: 'dpwa-empty' }, t('common.loading')) : null,
         !chatsLoading && chats.length === 0 ? h('div', { className: 'dpwa-empty' }, t('chat.noChats')) : null,
-        pinnedChats.length > 0 ? h(React.Fragment, null,
-          h('div', { className: 'dpwa-list-label' }, h(IconPin, { size: 11 }), t('chat.pinnedSection')),
-          pinnedChats.map(renderChatItem)) : null,
-        normalChats.map(renderChatItem),
-        archivedChats.length > 0 ? h(React.Fragment, null,
-          h('button', {
-            type: 'button', className: 'dpwa-archive-toggle',
-            onClick: () => setArchivedOpen(open => !open),
-          }, h(IconArchive, { size: 14 }), `${t('chat.archivedSection')} (${archivedChats.length})`, h(IconChevron, { size: 14, className: archivedOpen ? 'is-open' : '' })),
-          archivedOpen ? archivedChats.map(renderChatItem) : null) : null)),
+        renderChatList())),
     h('section', { className: cx('dpwa-thread', !selected && 'is-empty') },
       !selected ? h('div', { className: 'dpwa-thread-empty' },
         h('div', { className: 'dpwa-thread-empty-ornament', 'aria-hidden': true }, '✦'),
