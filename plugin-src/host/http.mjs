@@ -192,6 +192,12 @@ export function createV1Handler({ service, settings, logger = console }) {
         return;
       }
 
+      if (seg[2] === 'events' && seg.length === 3) {
+        if (method !== 'GET') return methodNotAllowed(res, 'GET');
+        jsonResponse(res, 200, await service.waitForChanges(botId, q.get('since'), q.get('timeout')));
+        return;
+      }
+
       if (seg[2] === 'chats') {
         if (seg.length === 3) {
           if (method !== 'GET') return methodNotAllowed(res, 'GET');
@@ -370,7 +376,7 @@ export function createV1Handler({ service, settings, logger = console }) {
           'content-type': file.mimetype,
           'content-length': String(file.size),
           'content-disposition': contentDisposition(file.name, file.inline),
-          'cache-control': 'private, no-store',
+          'cache-control': 'private, max-age=3600, immutable',
           'x-content-type-options': 'nosniff',
         });
         if (method === 'HEAD') {

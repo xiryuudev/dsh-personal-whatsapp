@@ -347,6 +347,16 @@ const CSS = String.raw`
 .dpwa-presence.is-online { color: #7de8b4; }
 .dpwa-presence.is-offline { color: #b18a72; }
 .dpwa-thread-actions { display: flex; gap: 6px; flex: 0 0 auto; flex-wrap: wrap; }
+.dpwa-thread-esc {
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; cursor: pointer;
+  padding: 4px 7px; border-radius: 8px; border: 1px solid rgba(130, 180, 255, 0.32);
+  background: rgba(8, 22, 48, 0.7); color: #bcd7f5; font: inherit; font-size: 10.5px;
+}
+.dpwa-thread-esc:hover { border-color: rgba(232, 196, 122, 0.55); color: #f0d29a; background: rgba(20, 40, 80, 0.85); }
+.dpwa-thread-esc-label {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5px; letter-spacing: 0.3px;
+  padding: 0 3px; border-radius: 4px; border: 1px solid currentColor; opacity: 0.85;
+}
 .dpwa-thread-search {
   position: relative; z-index: 3; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 14px;
   background: rgba(5, 16, 38, 0.9); border-bottom: 1px solid rgba(120, 180, 255, 0.16); color: #8fb3d9;

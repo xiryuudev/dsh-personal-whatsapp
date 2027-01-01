@@ -204,6 +204,12 @@ export class WhatsappManager {
   #fetchImpl;
   #avatarNegative = new Map();
   #avatarInflight = new Map();
+  #changeLog = new Map();
+  #changeWaiters = new Map();
+  #mediaInflight = new Map();
+  #mediaWarmQueue = [];
+  #mediaWarmSeen = new Set();
+  #mediaWarmActive = 0;
   #unreadTimers = new Map();
   #runtimes = new Map();
   #provisionAttempt = null;
@@ -308,6 +314,10 @@ export class WhatsappManager {
 
   async close() {
     this.#closed = true;
+    for (const set of this.#changeWaiters.values()) {
+      for (const waiter of [...set]) waiter.resolve();
+    }
+    this.#changeWaiters.clear();
     for (const timer of this.#unreadTimers.values()) clearTimeout(timer);
     this.#unreadTimers.clear();
     if (this.#provisionInterval) {
@@ -674,6 +684,7 @@ export class WhatsappManager {
     if (rt.closing || this.#closed || this.#runtimes.get(botId) !== rt) return;
     rt.connected = true;
     rt.status = 'connected';
+    this.#notifyChange(botId, { kind: 'status' });
     rt.qrValue = null;
     rt.error = null;
     rt.errorCode = null;
@@ -732,6 +743,7 @@ export class WhatsappManager {
   #onReadyError(botId, rt, error) {
     if (rt.closing || this.#closed || this.#runtimes.get(botId) !== rt) return;
     rt.connected = false;
+    this.#notifyChange(botId, { kind: 'status' });
     rt.error = publicAccountError(error);
     rt.errorCode = error?.code === 'logged-out' ? 'logged-out' : (error?.code ?? 'connection-error');
     if (error?.code === 'logged-out') {
@@ -924,6 +936,7 @@ export class WhatsappManager {
       if (!isRead) continue;
       const chatJid = this.#store.canonicalChatJid(botId, key.remoteJid);
       this.#store.markMessagesReadByIds(botId, chatJid, [key.id]);
+      this.#notifyChange(botId, { chatJid, kind: 'receipt' });
     }
   }
 
@@ -934,6 +947,7 @@ export class WhatsappManager {
       if (key?.id && key?.remoteJid === 'status@broadcast'
         && update?.update?.messageStubType === proto.WebMessageInfo.StubType.REVOKE) {
         this.#store.deleteStatus(botId, key.id);
+        this.#notifyChange(botId, { kind: 'status' });
       }
       if (key?.id && key?.remoteJid && key.remoteJid !== 'status@broadcast'
         && (update?.update?.messageStubType === proto.WebMessageInfo.StubType.REVOKE
@@ -943,10 +957,12 @@ export class WhatsappManager {
         const targetId = message?.protocolMessage?.type === proto.Message.ProtocolMessage.Type.REVOKE
           ? (message.protocolMessage.key?.id || key.id) : key.id;
         this.#store.deleteMessageForMe(botId, targetChat, targetId);
+        this.#notifyChange(botId, { chatJid: targetChat, kind: 'revoke' });
       }
       if (key?.id && key?.remoteJid && update?.update?.status === 4) {
         const chatJid = this.#store.canonicalChatJid(botId, key.remoteJid);
         this.#store.markMessagesReadByIds(botId, chatJid, [key.id]);
+        this.#notifyChange(botId, { chatJid, kind: 'receipt' });
       }
       if (!key?.id || !message) continue;
       let content = null;
@@ -972,6 +988,7 @@ export class WhatsappManager {
       const type = (normalized && normalized.type && normalized.type !== 'other' ? normalized.type : null)
         ?? protoMessageType(edited);
       this.#store.applyEdit(botId, row.chat_jid, row.id, { text, type, editedAt });
+      this.#notifyChange(botId, { chatJid: row.chat_jid, kind: 'edit' });
     }
   }
 
@@ -988,6 +1005,7 @@ export class WhatsappManager {
       && protocolMessage.key?.id && key?.remoteJid && key.remoteJid !== 'status@broadcast') {
       const targetChat = this.#store.canonicalChatJid(botId, key.remoteJid);
       this.#store.deleteMessageForMe(botId, targetChat, protocolMessage.key.id);
+      this.#notifyChange(botId, { chatJid: targetChat, kind: 'revoke' });
       return;
     }
     if (key?.remoteJid === 'status@broadcast') {
@@ -1008,6 +1026,10 @@ export class WhatsappManager {
     }
     const inserted = this.#store.recordMessage({ ...msg, chatName });
     if (inserted && !msg.fromMe) rt.stats.messagesReceived += 1;
+    if (inserted) {
+      this.#notifyChange(botId, { chatJid: msg.chatJid, kind: 'message' });
+      this.#queueMediaPreload(botId, msg);
+    }
     if (group && !this.#store.getGroup(botId, msg.chatJid)) {
       void this.#refreshGroupMeta(botId, rt, msg.chatJid);
     }
@@ -1027,6 +1049,7 @@ export class WhatsappManager {
       status.senderName = '';
     }
     this.#store.recordStatus(status);
+    this.#notifyChange(botId, { kind: 'status' });
     if (!status.fromMe && status.senderId && status.senderName) {
       this.#store.upsertContact(botId, status.senderId, { notifyName: status.senderName });
     }
@@ -1051,6 +1074,7 @@ export class WhatsappManager {
       const emoji = typeof reaction.text === 'string' ? reaction.text : '';
       const updatedAt = Number(reaction.senderTimestampMs) || Date.now();
       this.#store.setReaction(botId, chatJid, target.id, senderId, emoji, updatedAt);
+      this.#notifyChange(botId, { chatJid, kind: 'reaction' });
     }
   }
 
@@ -1098,6 +1122,7 @@ export class WhatsappManager {
     const edited = this.#store.applyEdit(botId, row.chat_jid, row.id, {
       text, type: 'text', editedAt: Date.now(),
     });
+    this.#notifyChange(botId, { chatJid: row.chat_jid, kind: 'edit' });
     return { message: edited, ...(edited ? {} : {}) };
   }
 
@@ -1152,6 +1177,7 @@ export class WhatsappManager {
     const accountJid = rt.identity?.accountJid ?? bot?.accountJid ?? '';
     const senderId = this.#store.canonicalChatJid(botId, accountJid) || accountJid;
     if (senderId) this.#store.setReaction(botId, row.chat_jid, row.id, senderId, emoji);
+    this.#notifyChange(botId, { chatJid: row.chat_jid, kind: 'reaction' });
     return { message: this.#store.getMessage(botId, row.chat_jid, row.id) };
   }
 
@@ -1209,6 +1235,113 @@ export class WhatsappManager {
     return participants.find((participant) => (
       participant.id === jid || participant.phoneNumber === jid || participant.lid === jid
     )) || null;
+  }
+
+  #notifyChange(botId, change = {}) {
+    const log = this.#changeLog.get(botId) || [];
+    const seq = (log.at(-1)?.seq || 0) + 1;
+    log.push({
+      seq,
+      ts: Date.now(),
+      chatJid: change.chatJid ?? null,
+      kind: change.kind ?? 'update',
+    });
+    if (log.length > 200) log.splice(0, log.length - 200);
+    this.#changeLog.set(botId, log);
+    const waiters = this.#changeWaiters.get(botId);
+    if (waiters && waiters.size > 0) {
+      for (const waiter of [...waiters]) waiter.resolve();
+    }
+  }
+
+  getChangeCursor(botId) {
+    const log = this.#changeLog.get(botId) || [];
+    return log.at(-1)?.seq || 0;
+  }
+
+  waitForChanges(botId, since = null, timeoutMs = 20000) {
+    const cursor = since === null || since === undefined || since === '' ? null : Number(since);
+    if (cursor !== null && !Number.isFinite(cursor)) {
+      throw badRequest('since tidak valid', 'invalid-since');
+    }
+    const current = () => this.#changeLog.get(botId) || [];
+    const packet = (changes) => ({
+      seq: this.getChangeCursor(botId),
+      changes,
+      now: Date.now(),
+    });
+    if (cursor === null) return Promise.resolve(packet([]));
+    const log = current();
+    const pending = log.filter(entry => entry.seq > cursor);
+    if (pending.length > 0) return Promise.resolve(packet(pending));
+    const firstSeq = log[0]?.seq || 0;
+    if (firstSeq > 0 && cursor < firstSeq - 1) {
+      return Promise.resolve(packet([{ seq: 0, ts: Date.now(), chatJid: null, kind: 'sync' }]));
+    }
+    const waitMs = Math.min(Math.max(Number(timeoutMs) || 20000, 500), 25000);
+    return new Promise((resolve) => {
+      let settled = false;
+      const waiter = {
+        resolve: () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(packet(current().filter(entry => entry.seq > cursor)));
+        },
+      };
+      const cleanup = () => {
+        const set = this.#changeWaiters.get(botId);
+        if (set) {
+          set.delete(waiter);
+          if (set.size === 0) this.#changeWaiters.delete(botId);
+        }
+        clearTimeout(timer);
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(packet([]));
+      }, waitMs);
+      let set = this.#changeWaiters.get(botId);
+      if (!set) {
+        set = new Set();
+        this.#changeWaiters.set(botId, set);
+      }
+      set.add(waiter);
+      if (current().some(entry => entry.seq > cursor)) waiter.resolve();
+    });
+  }
+
+  #queueMediaPreload(botId, message) {
+    if (!message || message.fromMe || !['image', 'sticker'].includes(message.type)) return;
+    if (message.mediaError === 'media-unavailable') return;
+    const size = Number(message.mediaSize || 0);
+    if (size > 10 * 1024 * 1024) return;
+    const timestamp = Number(message.timestamp) || Date.now();
+    if (Date.now() - timestamp > 30 * 60 * 1000) return;
+    const key = `${botId}:${message.chatJid}:${message.id}`;
+    if (this.#mediaWarmSeen.has(key)) return;
+    this.#mediaWarmSeen.add(key);
+    if (this.#mediaWarmSeen.size > 4000) {
+      const oldest = this.#mediaWarmSeen.values().next().value;
+      if (oldest) this.#mediaWarmSeen.delete(oldest);
+    }
+    this.#mediaWarmQueue.push({ botId, chatJid: message.chatJid, messageId: message.id });
+    this.#drainMediaWarmQueue();
+  }
+
+  #drainMediaWarmQueue() {
+    while (this.#mediaWarmActive < 2 && this.#mediaWarmQueue.length > 0) {
+      const job = this.#mediaWarmQueue.shift();
+      this.#mediaWarmActive += 1;
+      this.getMediaFile(job.botId, job.chatJid, job.messageId)
+        .catch(() => undefined)
+        .finally(() => {
+          this.#mediaWarmActive -= 1;
+          this.#drainMediaWarmQueue();
+        });
+    }
   }
 
   #quoteFor(botId, chatJid, replyTo) {
@@ -1284,6 +1417,7 @@ export class WhatsappManager {
     }
     this.#store.recordMessage(row);
     rt.stats.messagesSent += 1;
+    this.#notifyChange(botId, { chatJid: row.chatJid, kind: 'message' });
     return this.#store.getMessage(botId, chatJid, row.id);
   }
 
@@ -1567,6 +1701,7 @@ export class WhatsappManager {
       }
     }
     this.#store.markChatRead(botId, chatJid, messageIds);
+    this.#notifyChange(botId, { chatJid, kind: 'read' });
     return { marked: rows.length, chat: this.#store.getChat(botId, chatJid) };
   }
 
@@ -1594,6 +1729,7 @@ export class WhatsappManager {
     const row = this.#store.getMessageRow(botId, chatJid, messageId);
     if (!row) throw notFound('Pesan tidak ditemukan', 'unknown-message');
     this.#store.deleteMessageForMe(botId, chatJid, messageId);
+    this.#notifyChange(botId, { chatJid, kind: 'delete' });
     return { ok: true, messageId, chat: this.#store.getChat(botId, chatJid) };
   }
 
@@ -1642,6 +1778,7 @@ export class WhatsappManager {
       throw upstream('Gagal menghapus pesan untuk semua di WhatsApp', 'delete-everywhere-failed');
     }
     this.#store.deleteMessageForMe(botId, chatJid, messageId);
+    this.#notifyChange(botId, { chatJid, kind: 'delete' });
     return { ok: true, messageId, deletedForEveryone: true, chat: this.#store.getChat(botId, chatJid) };
   }
 
@@ -1734,6 +1871,19 @@ export class WhatsappManager {
         };
       }
     }
+    const key = `${botId}:${chatJid}:${messageId}`;
+    const inflight = this.#mediaInflight.get(key);
+    if (inflight) return inflight;
+    const task = this.#downloadMediaFile(
+      botId, chatJid, messageId, row, mimetype, downloadName,
+      () => this.#mediaInflight.delete(key),
+    );
+    this.#mediaInflight.set(key, task);
+    return task;
+  }
+
+  async #downloadMediaFile(botId, chatJid, messageId, row, mimetype, downloadName, cleanup) {
+    try {
     const raw = parseRawMessage(row.raw);
     if (!raw || !rawMediaDownloadable(raw)) {
       this.#store.updateMedia(botId, chatJid, messageId, { error: 'media-unavailable' });
@@ -1795,6 +1945,9 @@ export class WhatsappManager {
       size: buffer.length,
       inline: row.type === 'image' || row.type === 'video' || row.type === 'audio' || row.type === 'sticker',
     };
+    } finally {
+      cleanup?.();
+    }
   }
 
   // ---------------- statuses ----------------

@@ -147,6 +147,11 @@ export function createService({ manager, store, settings, dataDir, version = '0.
       return accountDto(account, qrCodeDataUrl);
     },
 
+    async waitForChanges(botId, since = null, timeoutMs = 20000) {
+      requireAccount(botId);
+      return manager.waitForChanges(botId, since, timeoutMs);
+    },
+
     async chats(botId, { q = '', limit } = {}) {
       requireAccount(botId);
       return { chats: store.listChats(botId, { q: typeof q === 'string' ? q.trim() : '', limit: limitParam(limit, 200, 1000) }) };

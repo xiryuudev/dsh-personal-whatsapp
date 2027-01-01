@@ -346,7 +346,7 @@ function rawAlbumMeta(rawText) {
 }
 
 function rawMentions(rawText) {
-  if (!rawText) return [];
+  if (!rawText || !rawText.includes('mentionedJid')) return [];
   let raw;
   try { raw = JSON.parse(rawText); } catch { return []; }
   let content = raw?.message;
@@ -366,7 +366,7 @@ function rawMentions(rawText) {
 }
 
 function rawMentionsAll(rawText) {
-  if (!rawText) return false;
+  if (!rawText || (!rawText.includes('nonJidMentions') && !rawText.includes('mentionAll'))) return false;
   let raw;
   try { raw = JSON.parse(rawText); } catch { return false; }
   let content = raw?.message;
@@ -1014,11 +1014,13 @@ export class Store {
       rows = this.#db.prepare(`
         SELECT chat_jid, mentions, raw FROM messages
         WHERE bot_id = ? AND from_me = 0 AND deleted = 0 AND is_read = 0 AND chat_jid IN (${placeholders})
+          AND (mentions IS NOT NULL OR raw LIKE '%nonJidMentions%' OR raw LIKE '%mentionAll%' OR raw LIKE '%mentionedJid%')
       `).all(botId, ...chatJids);
     } else {
       rows = this.#db.prepare(`
         SELECT chat_jid, mentions, raw FROM messages
         WHERE bot_id = ? AND from_me = 0 AND deleted = 0 AND is_read = 0
+          AND (mentions IS NOT NULL OR raw LIKE '%nonJidMentions%' OR raw LIKE '%mentionAll%' OR raw LIKE '%mentionedJid%')
       `).all(botId);
     }
     for (const row of rows) {

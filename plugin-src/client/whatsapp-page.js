@@ -17,6 +17,7 @@ import {
 
 const h = React.createElement;
 const { useState, useEffect, useCallback, useMemo, useRef, useReducer } = React;
+const memo = React.memo;
 
 const TABS = ['chats', 'status', 'contacts', 'media', 'accounts', 'settings'];
 const MEDIA_KINDS = ['image', 'video', 'audio', 'document', 'sticker'];
@@ -195,7 +196,67 @@ function mergeLatest(previous, latest) {
   const older = previous.filter(message => message.timestamp < oldestLatest);
   const map = new Map(older.map(message => [message.id, message]));
   for (const message of latest) map.set(message.id, message);
-  return [...map.values()].sort((a, b) => (a.timestamp - b.timestamp) || (a.receivedAt - b.receivedAt));
+  const next = [...map.values()].sort((a, b) => (a.timestamp - b.timestamp) || (a.receivedAt - b.receivedAt));
+  if (next.length === previous.length) {
+    let same = true;
+    for (let index = 0; index < next.length; index += 1) {
+      if (next[index] === previous[index]) continue;
+      if (JSON.stringify(next[index]) !== JSON.stringify(previous[index])) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return previous;
+  }
+  return next;
+}
+
+const chatListCache = new Map();
+const chatMessagesCache = new Map();
+const CHAT_MESSAGES_LIMIT = 16;
+
+function reconcileChatList(previous, next) {
+  if (!Array.isArray(next)) return previous;
+  if (Array.isArray(previous) && previous.length === next.length) {
+    let same = true;
+    for (let index = 0; index < next.length; index += 1) {
+      const old = previous[index];
+      if (old && old.jid === next[index]?.jid && JSON.stringify(old) === JSON.stringify(next[index])) continue;
+      same = false;
+      break;
+    }
+    if (same) return previous;
+  }
+  const oldByJid = new Map((previous || []).map(chat => [chat.jid, chat]));
+  return next.map((chat) => {
+    const old = oldByJid.get(chat.jid);
+    if (old && JSON.stringify(old) === JSON.stringify(chat)) return old;
+    return chat;
+  });
+}
+
+function getCachedChatMessages(accountId, chatJid) {
+  const key = `${accountId}:${chatJid}`;
+  const entry = chatMessagesCache.get(key);
+  if (!entry) return null;
+  chatMessagesCache.delete(key);
+  chatMessagesCache.set(key, entry);
+  return entry;
+}
+
+function setCachedChatMessages(accountId, chatJid, messages, hasMore = false) {
+  const key = `${accountId}:${chatJid}`;
+  chatMessagesCache.delete(key);
+  chatMessagesCache.set(key, { messages, hasMore: hasMore === true, at: Date.now() });
+  while (chatMessagesCache.size > CHAT_MESSAGES_LIMIT) {
+    const oldest = chatMessagesCache.keys().next().value;
+    chatMessagesCache.delete(oldest);
+  }
+}
+
+function updateCachedChatMessages(accountId, chatJid, messages) {
+  const existing = getCachedChatMessages(accountId, chatJid);
+  setCachedChatMessages(accountId, chatJid, messages, existing?.hasMore === true);
 }
 
 const avatarCache = new Map();
@@ -300,19 +361,78 @@ function createTaskQueue(limit) {
   });
 }
 
-const enqueueMedia = createTaskQueue(3);
+const enqueueMedia = createTaskQueue(6);
 const enqueueAvatar = createTaskQueue(4);
 
+const mediaAssetCache = new Map();
+const mediaAssetInflight = new Map();
+const MEDIA_ASSET_LIMIT = 180;
+const MEDIA_ASSET_TTL_MS = 20 * 60 * 1000;
+
+function getCachedMediaAsset(path) {
+  const entry = mediaAssetCache.get(path);
+  if (!entry) return null;
+  if (Date.now() - entry.at > MEDIA_ASSET_TTL_MS) {
+    mediaAssetCache.delete(path);
+    if (entry.url) setTimeout(() => { try { URL.revokeObjectURL(entry.url); } catch { /* ignore */ } }, 3000);
+    return null;
+  }
+  mediaAssetCache.delete(path);
+  mediaAssetCache.set(path, entry);
+  return entry;
+}
+
+function loadMediaAsset(path, { force = false } = {}) {
+  if (!force) {
+    const cached = getCachedMediaAsset(path);
+    if (cached) return Promise.resolve(cached);
+  }
+  if (mediaAssetInflight.has(path)) return mediaAssetInflight.get(path);
+  const task = enqueueMedia(() => api.blob(path)).then((blob) => {
+    const url = URL.createObjectURL(blob);
+    const entry = { url, type: blob.type || '', size: blob.size || 0, at: Date.now() };
+    const previous = mediaAssetCache.get(path);
+    mediaAssetCache.delete(path);
+    mediaAssetCache.set(path, entry);
+    if (previous?.url && previous.url !== url) {
+      setTimeout(() => { try { URL.revokeObjectURL(previous.url); } catch { /* ignore */ } }, 4000);
+    }
+    while (mediaAssetCache.size > MEDIA_ASSET_LIMIT) {
+      const [oldKey, oldEntry] = mediaAssetCache.entries().next().value;
+      mediaAssetCache.delete(oldKey);
+      if (oldEntry?.url && oldEntry.url !== url) {
+        setTimeout(() => { try { URL.revokeObjectURL(oldEntry.url); } catch { /* ignore */ } }, 5000);
+      }
+    }
+    return entry;
+  }).finally(() => {
+    mediaAssetInflight.delete(path);
+  });
+  mediaAssetInflight.set(path, task);
+  return task;
+}
+
 function useMediaUrl(path, { auto = true, available = true } = {}) {
-  const [url, setUrl] = useState(null);
+  const initialAsset = auto && available ? getCachedMediaAsset(path) : null;
+  const [url, setUrl] = useState(() => initialAsset?.url || null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(() => Boolean(initialAsset));
   const [nonce, setNonce] = useState(0);
   const ref = useRef(null);
 
   useEffect(() => {
     if (!auto || !available) return undefined;
+    const cached = getCachedMediaAsset(path);
+    if (cached) {
+      setUrl(cached.url);
+      setVisible(true);
+      setLoading(false);
+      setError(null);
+      return undefined;
+    }
+    setUrl(null);
+    setVisible(false);
     const el = ref.current;
     if (!el || typeof IntersectionObserver === 'undefined') {
       setVisible(true);
@@ -323,21 +443,25 @@ function useMediaUrl(path, { auto = true, available = true } = {}) {
         setVisible(true);
         observer.disconnect();
       }
-    }, { rootMargin: '240px' });
+    }, { rootMargin: '500px' });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [auto, available]);
+  }, [path, auto, available]);
 
   useEffect(() => {
     if (!auto || !available || !visible) return undefined;
+    const cached = getCachedMediaAsset(path);
+    if (cached && nonce === 0) {
+      setUrl(cached.url);
+      setLoading(false);
+      setError(null);
+      return undefined;
+    }
     let cancelled = false;
-    let objectUrl = null;
     setLoading(true);
     setError(null);
-    enqueueMedia(() => api.blob(path)).then((blob) => {
-      if (cancelled) return;
-      objectUrl = URL.createObjectURL(blob);
-      setUrl(objectUrl);
+    loadMediaAsset(path, { force: nonce > 0 }).then((asset) => {
+      if (!cancelled) setUrl(asset.url);
     }).catch((cause) => {
       if (!cancelled) setError(cause?.message || 'error');
     }).finally(() => {
@@ -345,7 +469,6 @@ function useMediaUrl(path, { auto = true, available = true } = {}) {
     });
     return () => {
       cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [path, auto, available, visible, nonce]);
 
@@ -359,13 +482,14 @@ function useMediaUrl(path, { auto = true, available = true } = {}) {
 
 function MediaOverlay({ t, media, onClose, onToast }) {
   const { path, type, name, size, mimetype = '' } = media;
-  const [url, setUrl] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const initialAsset = getCachedMediaAsset(path);
+  const [url, setUrl] = useState(() => initialAsset?.url || null);
+  const [loading, setLoading] = useState(() => !initialAsset);
   const [error, setError] = useState(null);
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [blobType, setBlobType] = useState('');
+  const [blobType, setBlobType] = useState(() => initialAsset?.type || '');
   const dragRef = useRef(null);
   const isImage = type === 'image' || type === 'sticker';
   const isVideo = type === 'video';
@@ -378,28 +502,31 @@ function MediaOverlay({ t, media, onClose, onToast }) {
 
   useEffect(() => {
     let cancelled = false;
-    let objectUrl = null;
+    setZoom(1);
+    setRotation(0);
+    setPan({ x: 0, y: 0 });
+    const cached = getCachedMediaAsset(path);
+    if (cached) {
+      setUrl(cached.url);
+      setBlobType(String(cached.type || ''));
+      setError(null);
+      setLoading(false);
+      return undefined;
+    }
     setLoading(true);
     setError(null);
     setUrl(null);
     setBlobType('');
-    setZoom(1);
-    setRotation(0);
-    setPan({ x: 0, y: 0 });
-    api.blob(path).then((blob) => {
+    loadMediaAsset(path).then((asset) => {
       if (cancelled) return;
-      objectUrl = URL.createObjectURL(blob);
-      setBlobType(String(blob.type || ''));
-      setUrl(objectUrl);
+      setBlobType(String(asset.type || ''));
+      setUrl(asset.url);
     }).catch((cause) => {
       if (!cancelled) setError(cause?.message || t('msg.mediaMissing'));
     }).finally(() => {
       if (!cancelled) setLoading(false);
     });
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
+    return () => { cancelled = true; };
   }, [path, t]);
 
   const reset = useCallback(() => {
@@ -589,7 +716,7 @@ function AlbumTile({ t, accountId, message, onOpenMedia }) {
   url && isVideo ? h('span', { className: 'dpwa-album-play', 'aria-hidden': true }, '▶') : null);
 }
 
-function AlbumItem({ t, accountId, message, items, parent, isGroup, onOpenMedia }) {
+const AlbumItem = memo(function AlbumItem({ t, accountId, message, items, parent, isGroup, onOpenMedia }) {
   const caption = items.find(item => item.text && item.text.trim())?.text || parent?.text || '';
   const mentions = [
     ...(Array.isArray(parent?.mentions) ? parent.mentions : []),
@@ -622,7 +749,15 @@ function AlbumItem({ t, accountId, message, items, parent, isGroup, onOpenMedia 
       h('div', { className: 'dpwa-bubble-meta' },
         h('span', null, fmtTime(message.timestamp)),
         fromMe ? h('span', { className: 'dpwa-tick' + (read ? ' is-read' : '') }, read ? '✓✓' : '✓') : null))));
-}
+}, (prev, next) => (
+  prev.t === next.t
+  && prev.accountId === next.accountId
+  && prev.message === next.message
+  && prev.items === next.items
+  && prev.parent === next.parent
+  && prev.isGroup === next.isGroup
+  && prev.onOpenMedia === next.onOpenMedia
+));
 
 function OrnamentDivider({ label, className }) {
   return h('div', { className: cx('dpwa-divider', className) },
@@ -1020,7 +1155,7 @@ function MessageContextMenu({
     ], 'delete-sub')));
 }
 
-function MessageItem({
+const MessageItem = memo(function MessageItem({
   t, accountId, message, isGroup, onReply, onDelete, onForward, onToast, onOpenMedia, onReact, onReactMore,
   editing, editDraft, onEditDraftChange, onSaveEdit, onCancelEdit, savingEdit,
   onStartEdit, onToggleHistory, historyOpen, history, historyLoading, onJump,
@@ -1173,7 +1308,84 @@ function MessageItem({
       h('div', { className: 'dpwa-edit-version-text' }, entry.text || `[${entry.type}]`))),
     message.editedAt ? h('div', { className: 'dpwa-edit-version-meta dpwa-edit-current' },
       `${t('chat.currentVersion')} · ${fmtListTime(message.editedAt, t)}`) : null) : null);
-}
+}, (prev, next) => (
+  prev.t === next.t
+  && prev.accountId === next.accountId
+  && prev.message === next.message
+  && prev.isGroup === next.isGroup
+  && prev.selecting === next.selecting
+  && prev.selected === next.selected
+  && prev.editing === next.editing
+  && ((!prev.editing && !next.editing) || (
+    prev.editDraft === next.editDraft
+    && prev.savingEdit === next.savingEdit
+  ))
+  && prev.historyOpen === next.historyOpen
+  && prev.history === next.history
+  && prev.historyLoading === next.historyLoading
+));
+
+const ChatItem = memo(function ChatItem({
+  t, accountId, chat, active, menuOpen, onOpen, onMenuToggle, onTogglePin, onToggleArchive,
+}) {
+  return h('div', {
+    role: 'button',
+    tabIndex: 0,
+    className: cx(
+      'dpwa-chatitem',
+      active && 'is-active',
+      chat.unreadCount > 0 && 'has-unread',
+      (chat.unreadMentionCount || 0) > 0 && 'has-mention',
+    ),
+    onClick: () => onOpen(chat),
+    onKeyDown: (event) => {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(chat); }
+    },
+  },
+  h('span', { className: 'dpwa-avatar-ring' },
+    h(Avatar, { name: chat.name, jid: chat.jid, group: chat.kind === 'group', accountId })),
+  h('span', { className: 'dpwa-chatitem-main' },
+    h('span', { className: 'dpwa-chatitem-top' },
+      h('span', { className: 'dpwa-chatitem-name' }, chat.name || chat.jid),
+      h('span', { className: 'dpwa-chatitem-top-right' },
+        chat.pinned ? h(IconPin, { size: 12, className: 'dpwa-chat-pinmark' }) : null,
+        h('span', { className: 'dpwa-chatitem-time' }, fmtListTime(chat.lastMessageAt)))),
+    h('span', { className: 'dpwa-chatitem-bottom' },
+      h('span', { className: 'dpwa-chatitem-preview' }, chat.lastMessagePreview || (chat.kind === 'group' ? t('contacts.group') : shortJid(chat.jid))),
+      (chat.unreadMentionCount || 0) > 0 ? h('span', {
+        className: 'dpwa-mention-badge',
+        title: t('chat.mentionedCount', { count: String(chat.unreadMentionCount) }),
+        'aria-label': t('chat.mentionedCount', { count: String(chat.unreadMentionCount) }),
+      }, '@') : null,
+      chat.unreadCount > 0 ? h('span', { className: 'dpwa-unread' }, chat.unreadCount > 99 ? '99+' : String(chat.unreadCount)) : null)),
+  h('button', {
+    type: 'button',
+    className: 'dpwa-chat-more',
+    title: t('chat.moreActions'),
+    'aria-label': t('chat.moreActions'),
+    onClick: (event) => { event.stopPropagation(); onMenuToggle(chat.jid); },
+    onKeyDown: (event) => event.stopPropagation(),
+  }, h(IconMore, { size: 16 })),
+  menuOpen ? h('div', { className: 'dpwa-chat-menu', role: 'menu', onClick: event => event.stopPropagation() },
+    h('button', {
+      type: 'button', role: 'menuitem', className: 'dpwa-chat-menu-item',
+      onClick: () => void onTogglePin(chat),
+    }, h(IconPin, { size: 14 }), chat.pinned ? t('chat.unpin') : t('chat.pin')),
+    h('button', {
+      type: 'button', role: 'menuitem', className: 'dpwa-chat-menu-item',
+      onClick: () => void onToggleArchive(chat),
+    }, h(IconArchive, { size: 14 }), chat.archived ? t('chat.unarchive') : t('chat.archive'))) : null);
+}, (prev, next) => (
+  prev.t === next.t
+  && prev.accountId === next.accountId
+  && prev.chat === next.chat
+  && prev.active === next.active
+  && prev.menuOpen === next.menuOpen
+  && prev.onOpen === next.onOpen
+  && prev.onMenuToggle === next.onMenuToggle
+  && prev.onTogglePin === next.onTogglePin
+  && prev.onToggleArchive === next.onToggleArchive
+));
 
 function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOpenMedia }) {
   const [chats, setChats] = useState([]);
@@ -1239,6 +1451,9 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const rightShiftRef = useRef(false);
   const messagesRef = useRef([]);
   const readInFlightRef = useRef(false);
+  const selectedJidRef = useRef(null);
+  const loadChatsRef = useRef(null);
+  const loadLatestRef = useRef(null);
   messagesRef.current = messages;
 
   useEffect(() => {
@@ -1248,16 +1463,33 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
 
   const loadChats = useCallback(async (silent = false) => {
     if (!account) { setChats([]); return; }
-    if (!silent) setChatsLoading(true);
+    const cacheKey = `${account.botId}:${debounced}`;
+    if (!silent) {
+      const cached = chatListCache.get(cacheKey);
+      if (cached) {
+        setChats(previous => reconcileChatList(previous, cached));
+        setChatsLoading(false);
+      } else {
+        setChatsLoading(true);
+      }
+    }
     try {
       const result = await api.request(`/accounts/${account.botId}/chats?q=${encodeURIComponent(debounced)}&limit=200`);
-      setChats(result.chats || []);
+      const next = result.chats || [];
+      chatListCache.delete(cacheKey);
+      chatListCache.set(cacheKey, next);
+      while (chatListCache.size > 12) {
+        const oldest = chatListCache.keys().next().value;
+        chatListCache.delete(oldest);
+      }
+      setChats(previous => reconcileChatList(previous, next));
     } catch (cause) {
       if (!silent) onToast(cause?.message || t('common.error'));
     } finally {
       if (!silent) setChatsLoading(false);
     }
   }, [account?.botId, debounced, onToast, t]);
+  loadChatsRef.current = loadChats;
 
   useEffect(() => { void loadChats(false); }, [loadChats]);
 
@@ -1265,7 +1497,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     if (!account) return undefined;
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') void loadChats(true);
-    }, 5000);
+    }, 15000);
     return () => clearInterval(timer);
   }, [loadChats, account?.botId]);
 
@@ -1302,9 +1534,22 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     const unread = Number(chat.unreadCount) || 0;
     nearBottomRef.current = unread === 0;
     initialScrollRef.current = true;
-    scrollTargetRef.current = null;
+    const cached = getCachedChatMessages(account.botId, chat.jid);
+    const cachedFirstUnread = cached
+      ? cached.messages.find(item => !item.fromMe && !item.isRead && !item.albumParent)
+      : null;
+    scrollTargetRef.current = cachedFirstUnread?.id || null;
+    setUnreadDividerId(cachedFirstUnread?.id || null);
+    if (cached) {
+      setMessages(cached.messages);
+      setHasMore(cached.hasMore === true);
+      setMessagesLoading(false);
+    } else {
+      setMessages([]);
+      setHasMore(false);
+      setMessagesLoading(true);
+    }
     setShowScrollDown(false);
-    setUnreadDividerId(null);
     setUnreadCountAtOpen(unread);
     setSelected({
       jid: chat.jid,
@@ -1445,6 +1690,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
 
   const selectedJid = selected?.jid ?? null;
   const selectedKind = selected?.kind ?? (selectedJid?.endsWith('@g.us') ? 'group' : 'direct');
+  selectedJidRef.current = selectedJid;
 
   const autoMarkRead = useCallback(async (fresh = null) => {
     if (!account || !selectedJid || readInFlightRef.current) return;
@@ -1511,12 +1757,17 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     try {
       const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages?limit=50`);
       const latest = result.messages || [];
-      setMessages(previous => mergeLatest(previous, latest));
+      setMessages((previous) => {
+        const merged = mergeLatest(previous, latest);
+        if (merged !== previous) updateCachedChatMessages(account.botId, selectedJid, merged);
+        return merged;
+      });
       void autoMarkRead(latest);
     } catch (cause) {
       if (!silent) onToast(cause?.message || t('common.error'));
     }
   }, [account?.botId, selectedJid, autoMarkRead, onToast, t]);
+  loadLatestRef.current = loadLatest;
 
   const openForward = useCallback(async (target) => {
     if (!account) return;
@@ -1581,19 +1832,33 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   useEffect(() => {
     if (!account || !selected) return undefined;
     let cancelled = false;
-    setMessagesLoading(true);
-    setMessages([]);
-    setHasMore(false);
+    const cached = getCachedChatMessages(account.botId, selected.jid);
+    if (cached) {
+      const firstUnread = cached.messages.find(item => !item.fromMe && !item.isRead && !item.albumParent);
+      scrollTargetRef.current = firstUnread?.id || null;
+      setUnreadDividerId(firstUnread?.id || null);
+      setMessages(cached.messages);
+      setHasMore(cached.hasMore === true);
+      setMessagesLoading(false);
+    } else {
+      setMessagesLoading(true);
+      setMessages([]);
+      setHasMore(false);
+    }
     (async () => {
       try {
         const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selected.jid)}/messages?limit=50`);
         if (cancelled) return;
         const list = result.messages || [];
+        const nextHasMore = result.hasMore === true;
+        setCachedChatMessages(account.botId, selected.jid, list, nextHasMore);
         const firstUnread = list.find(item => !item.fromMe && !item.isRead && !item.albumParent);
-        scrollTargetRef.current = firstUnread?.id || null;
-        setUnreadDividerId(firstUnread?.id || null);
-        setMessages(list);
-        setHasMore(result.hasMore === true);
+        if (!cached) {
+          scrollTargetRef.current = firstUnread?.id || null;
+          setUnreadDividerId(firstUnread?.id || null);
+        }
+        setMessages(previous => mergeLatest(previous, list));
+        setHasMore(nextHasMore);
         if ((selected.unreadCount || 0) > 0 || firstUnread) {
           void api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selected.jid)}/read`, {
             method: 'POST', body: {},
@@ -1613,9 +1878,54 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     if (!account || !selectedJid) return undefined;
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') void loadLatest(true);
-    }, 2500);
+    }, 15000);
     return () => clearInterval(timer);
   }, [loadLatest, account?.botId, selectedJid]);
+
+  useEffect(() => {
+    if (!account?.botId) return undefined;
+    let cancelled = false;
+    let controller = null;
+    let cursor = null;
+    let failures = 0;
+    const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+    const loop = async () => {
+      while (!cancelled) {
+        controller = new AbortController();
+        try {
+          const result = await api.waitChanges(account.botId, cursor, {
+            timeoutMs: 20000,
+            signal: controller.signal,
+          });
+          if (cancelled) return;
+          failures = 0;
+          if (result?.cursor !== undefined && result.cursor !== null) cursor = result.cursor;
+          const changes = Array.isArray(result?.changes) ? result.changes : [];
+          if (changes.length > 0) {
+            void loadChatsRef.current?.(true);
+            const activeJid = selectedJidRef.current;
+            if (activeJid && changes.some(change => (
+              change?.chatJid === activeJid || (change?.kind === 'message' && !change.chatJid)
+            ))) {
+              void loadLatestRef.current?.(true);
+            }
+          }
+        } catch (error) {
+          if (cancelled || error?.name === 'AbortError') return;
+          failures += 1;
+          cursor = null;
+          void loadChatsRef.current?.(true);
+          if (selectedJidRef.current) void loadLatestRef.current?.(true);
+          await sleep(Math.min(5000, 1000 * failures));
+        }
+      }
+    };
+    void loop();
+    return () => {
+      cancelled = true;
+      controller?.abort();
+    };
+  }, [account?.botId]);
 
   useEffect(() => {
     if (!account || !selectedJid) return undefined;
@@ -1775,11 +2085,12 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
       const before = messages[0]?.timestamp;
       const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(selectedJid)}/messages?limit=50&before=${encodeURIComponent(before ?? '')}`);
       const incoming = result.messages || [];
-      setMessages((previous) => {
-        const map = new Map(previous.map(message => [message.id, message]));
-        for (const message of incoming) map.set(message.id, message);
-        return [...map.values()].sort((a, b) => (a.timestamp - b.timestamp) || (a.receivedAt - b.receivedAt));
-      });
+      const previous = messagesRef.current;
+      const map = new Map(previous.map(message => [message.id, message]));
+      for (const message of incoming) map.set(message.id, message);
+      const next = [...map.values()].sort((a, b) => (a.timestamp - b.timestamp) || (a.receivedAt - b.receivedAt));
+      setMessages(next);
+      setCachedChatMessages(account.botId, selectedJid, next, result.hasMore === true);
       setHasMore(result.hasMore === true);
       requestAnimationFrame(() => {
         const current = listRef.current;
@@ -2225,6 +2536,15 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     }
   }, [account?.botId, loadChats, onToast, t]);
 
+  const selectChat = useCallback((chat) => {
+    setMenuJid(null);
+    void openChat(chat);
+  }, [openChat]);
+
+  const toggleChatMenu = useCallback((jid) => {
+    setMenuJid(previous => (previous === jid ? null : jid));
+  }, []);
+
   const toggleArchive = useCallback(async (chat) => {
     setMenuJid(null);
     try {
@@ -2272,6 +2592,49 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     });
   }, []);
 
+  const exitChat = useCallback(() => {
+    setSelected(null);
+    setMessages([]);
+    setHasMore(false);
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchResults([]);
+    setInfoOpen(false);
+    setMenuJid(null);
+    setSelecting(false);
+    setSelectedIds([]);
+    setMsgMenu(null);
+    setEmojiMode(null);
+    setMentionState(null);
+    setEditingId(null);
+    setEditDraft('');
+    setHistoryOpenId(null);
+    setPendingFiles([]);
+    setDraft('');
+    setReplyTo(null);
+    setStatusReply(null);
+    setMsgMenu(null);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedJid) return undefined;
+    const onKey = (event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (msgMenu || forwardSource || selecting) return;
+      if (quickOpen) { setQuickOpen(false); return; }
+      if (infoOpen) { setInfoOpen(false); return; }
+      if (emojiMode) { setEmojiMode(null); return; }
+      if (searchOpen || editingId) return;
+      const target = event.target;
+      const inComposer = target?.closest?.('.dpwa-composer');
+      if (target?.closest?.('input, textarea, select, [contenteditable="true"]') && !inComposer) return;
+      event.preventDefault();
+      exitChat();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedJid, msgMenu, forwardSource, selecting, quickOpen, infoOpen, emojiMode, searchOpen, editingId, exitChat]);
+
   const startReply = useCallback((target) => {
     setStatusReply(null);
     setReplyTo(target);
@@ -2302,12 +2665,15 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const normalChats = chats.filter(chat => !chat.pinned && !chat.archived);
   const archivedChats = chats.filter(chat => chat.archived);
   const visibleMessages = searchActive ? searchResults : messages;
+  const displayEntries = useMemo(
+    () => groupMessagesForDisplay(visibleMessages, { searchActive }),
+    [visibleMessages, searchActive],
+  );
 
   const renderMessages = () => {
     const nodes = [];
     let lastDay = '';
     let dividerShown = false;
-    const displayEntries = groupMessagesForDisplay(visibleMessages, { searchActive });
     for (const [index, entry] of displayEntries.entries()) {
       const { message } = entry;
       const stamp = entry.timestamp ?? message.timestamp;
@@ -2372,54 +2738,18 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
     return nodes;
   };
 
-  const renderChatItem = (chat) => h('div', {
+  const renderChatItem = (chat) => h(ChatItem, {
     key: chat.jid,
-    role: 'button',
-    tabIndex: 0,
-    className: cx(
-      'dpwa-chatitem',
-      selected?.jid === chat.jid && 'is-active',
-      chat.unreadCount > 0 && 'has-unread',
-      (chat.unreadMentionCount || 0) > 0 && 'has-mention',
-    ),
-    onClick: () => { setMenuJid(null); void openChat(chat); },
-    onKeyDown: (event) => {
-      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); void openChat(chat); }
-    },
-  },
-  h('span', { className: 'dpwa-avatar-ring' },
-    h(Avatar, { name: chat.name, jid: chat.jid, group: chat.kind === 'group', accountId: account.botId })),
-  h('span', { className: 'dpwa-chatitem-main' },
-    h('span', { className: 'dpwa-chatitem-top' },
-      h('span', { className: 'dpwa-chatitem-name' }, chat.name || chat.jid),
-      h('span', { className: 'dpwa-chatitem-top-right' },
-        chat.pinned ? h(IconPin, { size: 12, className: 'dpwa-chat-pinmark' }) : null,
-        h('span', { className: 'dpwa-chatitem-time' }, fmtListTime(chat.lastMessageAt)))),
-    h('span', { className: 'dpwa-chatitem-bottom' },
-      h('span', { className: 'dpwa-chatitem-preview' }, chat.lastMessagePreview || (chat.kind === 'group' ? t('contacts.group') : shortJid(chat.jid))),
-      (chat.unreadMentionCount || 0) > 0 ? h('span', {
-        className: 'dpwa-mention-badge',
-        title: t('chat.mentionedCount', { count: String(chat.unreadMentionCount) }),
-        'aria-label': t('chat.mentionedCount', { count: String(chat.unreadMentionCount) }),
-      }, '@') : null,
-      chat.unreadCount > 0 ? h('span', { className: 'dpwa-unread' }, chat.unreadCount > 99 ? '99+' : String(chat.unreadCount)) : null)),
-  h('button', {
-    type: 'button',
-    className: 'dpwa-chat-more',
-    title: t('chat.moreActions'),
-    'aria-label': t('chat.moreActions'),
-    onClick: (event) => { event.stopPropagation(); setMenuJid(previous => (previous === chat.jid ? null : chat.jid)); },
-    onKeyDown: (event) => event.stopPropagation(),
-  }, h(IconMore, { size: 16 })),
-  menuJid === chat.jid ? h('div', { className: 'dpwa-chat-menu', role: 'menu', onClick: event => event.stopPropagation() },
-    h('button', {
-      type: 'button', role: 'menuitem', className: 'dpwa-chat-menu-item',
-      onClick: () => void togglePin(chat),
-    }, h(IconPin, { size: 14 }), chat.pinned ? t('chat.unpin') : t('chat.pin')),
-    h('button', {
-      type: 'button', role: 'menuitem', className: 'dpwa-chat-menu-item',
-      onClick: () => void toggleArchive(chat),
-    }, h(IconArchive, { size: 14 }), chat.archived ? t('chat.unarchive') : t('chat.archive'))) : null);
+    t,
+    accountId: account.botId,
+    chat,
+    active: selected?.jid === chat.jid,
+    menuOpen: menuJid === chat.jid,
+    onOpen: selectChat,
+    onMenuToggle: toggleChatMenu,
+    onTogglePin: togglePin,
+    onToggleArchive: toggleArchive,
+  });
 
   const quickOverlay = quickOpen ? h('div', {
     className: 'dpwa-quick-backdrop',
@@ -2612,6 +2942,11 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
         h('div', { className: 'dpwa-thread-empty-hint' }, t('chat.emptyHint'))) : h(React.Fragment, null,
         h(PanelOrnaments, { variant: 'thread' }),
         h('header', { className: 'dpwa-thread-head' },
+          h('button', {
+            type: 'button', className: 'dpwa-thread-esc',
+            title: t('chat.exitChat'), 'aria-label': t('chat.exitChat'),
+            onClick: exitChat,
+          }, h(IconBack, { size: 15 }), h('span', { className: 'dpwa-thread-esc-label' }, 'Esc')),
           h(Avatar, { name: selected.name, jid: selected.jid, group: isGroup, accountId: account.botId }),
           h('div', { className: 'dpwa-thread-title' },
             h('div', { className: 'dpwa-thread-name' }, selected.name || t('chat.unnamed')),
