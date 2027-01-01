@@ -214,6 +214,7 @@ function mergeLatest(previous, latest) {
 const chatListCache = new Map();
 const chatMessagesCache = new Map();
 const CHAT_MESSAGES_LIMIT = 16;
+const CHAT_PREFETCH_COUNT = 6;
 
 function reconcileChatList(previous, next) {
   if (!Array.isArray(next)) return previous;
@@ -1438,6 +1439,7 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   const [msgMenu, setMsgMenu] = useState(null);
   const [groupInfo, setGroupInfo] = useState(null);
   const listRef = useRef(null);
+  const chatlistPrefetchRef = useRef(new Set());
   const fileInputRef = useRef(null);
   const pendingSeqRef = useRef(0);
   const composerRef = useRef(null);
@@ -1492,6 +1494,37 @@ function ChatsTab({ t, account, openRequest, onOpenRequestHandled, onToast, onOp
   loadChatsRef.current = loadChats;
 
   useEffect(() => { void loadChats(false); }, [loadChats]);
+
+  useEffect(() => {
+    if (!account?.botId || chats.length === 0) return undefined;
+    let cancelled = false;
+    const targets = chats
+      .filter(chat => chat?.jid && !chat.archived)
+      .slice(0, CHAT_PREFETCH_COUNT);
+    const queue = targets.filter(chat => {
+      const key = `${account.botId}:${chat.jid}`;
+      if (chatlistPrefetchRef.current.has(key)) return false;
+      chatlistPrefetchRef.current.add(key);
+      return !getCachedChatMessages(account.botId, chat.jid);
+    });
+    if (queue.length === 0) return undefined;
+    let index = 0;
+    const worker = async () => {
+      while (!cancelled && index < queue.length) {
+        const chat = queue[index++];
+        try {
+          const result = await api.request(`/accounts/${account.botId}/chats/${encodeURIComponent(chat.jid)}/messages?limit=50`);
+          if (cancelled) return;
+          if (!getCachedChatMessages(account.botId, chat.jid)) {
+            setCachedChatMessages(account.botId, chat.jid, result.messages || [], result.hasMore === true);
+          }
+        } catch { /* ignore prefetch errors */ }
+      }
+    };
+    void worker();
+    void worker();
+    return () => { cancelled = true; };
+  }, [account?.botId, chats]);
 
   useEffect(() => {
     if (!account) return undefined;

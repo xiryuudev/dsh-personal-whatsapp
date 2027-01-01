@@ -255,6 +255,7 @@ const CSS = String.raw`
   position: relative; display: flex; align-items: center; gap: 10px; min-height: 62px; padding: 8px 34px 8px 9px;
   border-radius: 15px; border: 1px solid transparent; cursor: pointer; outline: none;
   transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+  content-visibility: auto; contain-intrinsic-size: auto 62px;
 }
 .dpwa-chatitem:hover { background: rgba(74, 168, 255, 0.08); border-color: rgba(120, 180, 255, 0.16); }
 .dpwa-chatitem.is-active {
